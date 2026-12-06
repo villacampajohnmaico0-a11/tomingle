@@ -11,12 +11,12 @@
 :root {
   font-family: var(--font-body);
   color: var(--ink);
-  background: var(--surface);
+  background: var(--bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  color-scheme: light;
+  color-scheme: dark;
 
   --font-body: "Tomingle UI", Inter, "Segoe UI", system-ui, sans-serif;
   --font-display: var(--font-body);
@@ -29,7 +29,6 @@
   --text-24: 1.5rem;
   --text-32: 2rem;
   --text-48: 3rem;
-  --text-64: 4rem;
   --text-display: clamp(2.75rem, 7vw, 4rem);
 
   --weight-regular: 400;
@@ -56,64 +55,117 @@
   --radius-xl: 1.5rem;
   --radius-pill: 999px;
 
-  --shadow-sm: 0 0.25rem 1rem color-mix(in srgb, var(--ink) 8%, transparent);
-  --shadow-md: 0 1rem 2.5rem color-mix(in srgb, var(--ink) 12%, transparent);
-  --shadow-lg: 0 2rem 5rem color-mix(in srgb, var(--ink) 18%, transparent);
-
   --z-header: 10;
   --z-controls: 20;
   --z-sheet: 30;
-  --z-toast: 40;
   --z-modal: 50;
 
   --duration-fast: 120ms;
-  --duration-normal: 200ms;
   --duration-slow: 320ms;
 
-  --ink: #17211d;
-  --muted: #52615a;
-  --surface: #f7f9f7;
-  --surface-2: #eef3ef;
-  --line: #d7e0d9;
-  --brand: #236b4c;
-  --brand-dark: #18543a;
-  --brand-soft: #e4f1e9;
-  --danger: #a52922;
-  --danger-soft: #fbe9e7;
-  --warning: #8a5700;
-  --warning-soft: #fff3d6;
-  --success: #176444;
-  --success-soft: #e3f3e9;
-  --focus-ring: #1673d1;
-  --on-brand: #ffffff;
-  --preview-skin: #bd8168;
-  --preview-hair: #4b352e;
-  --preview-clothing: #f4eee5;
+  --bg: #0F0B1A;
+  --surface: #1A1428;
+  --surface-2: #231B35;
+  --line: rgba(255, 255, 255, 0.10);
+  --ink: #F5F3FF;
+  --muted: #A8A0BD;
+  --brand: #7C3AED;
+  --brand-hover: #6D28D9;
+  --brand-active: #5B21B6;
+  --brand-soft: rgba(124, 58, 237, 0.14);
+  --brand-ink: #C4B5FD;
+  --accent: #EC4899;
+  --accent-hover: #DB2777;
+  --accent-ink: #F9A8D4;
+  --gradient-brand: linear-gradient(135deg, #7C3AED 0%, #EC4899 100%);
+  --gradient-button: linear-gradient(135deg, var(--brand) 0%, var(--accent-hover) 100%);
+  --gradient-button-hover: linear-gradient(135deg, var(--brand-hover) 0%, var(--accent-hover) 100%);
+  --gradient-button-active: linear-gradient(135deg, var(--brand-active) 0%, var(--accent-hover) 100%);
+  --glow-brand: 0 8px 28px rgba(124, 58, 237, 0.35);
+  --success: #22C55E;
+  --warning: #F59E0B;
+  --danger: #EF4444;
+  --danger-fill: #B91C1C;
+  --danger-fill-hover: #991B1B;
+  --success-ink: var(--success);
+  --warning-ink: var(--warning);
+  --danger-ink: #FF8A80;
+  --success-soft: rgba(34, 197, 94, 0.14);
+  --warning-soft: rgba(245, 158, 11, 0.14);
+  --danger-soft: rgba(239, 68, 68, 0.14);
+  --focus-ring: #C4B5FD;
+  --focus-glow: rgba(196, 181, 253, 0.35);
+  --on-brand: #FFFFFF;
+  --on-danger-icon: #FFFFFF;
+  --clear: transparent;
+  --scrim-strong: rgba(15, 11, 26, 0.82);
+  --scrim-medium: rgba(15, 11, 26, 0.76);
+  --scrim-soft: rgba(15, 11, 26, 0.42);
+  --line-on-video: rgba(255, 255, 255, 0.36);
+  --header-glass: rgba(26, 20, 40, 0.88);
+  --hero-glow-violet: rgba(124, 58, 237, 0.18);
+  --hero-glow-pink: rgba(236, 72, 153, 0.12);
+  --disabled-bg: var(--surface-2);
+  --disabled-ink: var(--muted);
+  --shadow-sm: 0 0.25rem 1rem rgba(0, 0, 0, 0.18);
+  --shadow-md: 0 1rem 2.5rem rgba(0, 0, 0, 0.26);
+  --shadow-lg: 0 2rem 5rem rgba(0, 0, 0, 0.36);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --ink: #f2f6f3;
-    --muted: #becbc2;
-    --surface: #111916;
-    --surface-2: #1b2620;
-    --line: #36463c;
-    --brand: #2d7d5b;
-    --brand-dark: #3c956d;
-    --brand-soft: #203d2f;
-    --danger: #ff938b;
-    --danger-soft: #472522;
-    --warning: #ffd273;
-    --warning-soft: #453719;
-    --success: #8bd5a8;
-    --success-soft: #1d3b2b;
-    --focus-ring: #78b7ff;
-    --on-brand: #ffffff;
-    --preview-skin: #bd8168;
-    --preview-hair: #4b352e;
-    --preview-clothing: #f4eee5;
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --bg: #FAF7FF;
+    --surface: #FFFFFF;
+    --surface-2: #F1EBFF;
+    --line: rgba(31, 18, 64, 0.12);
+    --ink: #1B1033;
+    --muted: #6B6482;
+    --brand-ink: #6D28D9;
+    --accent-ink: #BE185D;
+    --success-ink: #15803D;
+    --warning-ink: #92400E;
+    --danger-ink: #B91C1C;
+    --focus-ring: #6D28D9;
+    --success-soft: rgba(34, 197, 94, 0.12);
+    --warning-soft: rgba(245, 158, 11, 0.12);
+    --danger-soft: rgba(239, 68, 68, 0.12);
+    --focus-glow: rgba(109, 40, 217, 0.24);
+    --header-glass: rgba(255, 255, 255, 0.86);
+    --hero-glow-violet: rgba(124, 58, 237, 0.12);
+    --hero-glow-pink: rgba(236, 72, 153, 0.09);
+    --disabled-ink: #6B6482;
+    --shadow-sm: 0 0.25rem 1rem rgba(31, 18, 64, 0.08);
+    --shadow-md: 0 1rem 2.5rem rgba(31, 18, 64, 0.12);
+    --shadow-lg: 0 2rem 5rem rgba(31, 18, 64, 0.18);
   }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #FAF7FF;
+  --surface: #FFFFFF;
+  --surface-2: #F1EBFF;
+  --line: rgba(31, 18, 64, 0.12);
+  --ink: #1B1033;
+  --muted: #6B6482;
+  --brand-ink: #6D28D9;
+  --accent-ink: #BE185D;
+  --success-ink: #15803D;
+  --warning-ink: #92400E;
+  --danger-ink: #B91C1C;
+  --focus-ring: #6D28D9;
+  --success-soft: rgba(34, 197, 94, 0.12);
+  --warning-soft: rgba(245, 158, 11, 0.12);
+  --danger-soft: rgba(239, 68, 68, 0.12);
+  --focus-glow: rgba(109, 40, 217, 0.24);
+  --header-glass: rgba(255, 255, 255, 0.86);
+  --hero-glow-violet: rgba(124, 58, 237, 0.12);
+  --hero-glow-pink: rgba(236, 72, 153, 0.09);
+  --disabled-ink: #6B6482;
+  --shadow-sm: 0 0.25rem 1rem rgba(31, 18, 64, 0.08);
+  --shadow-md: 0 1rem 2.5rem rgba(31, 18, 64, 0.12);
+  --shadow-lg: 0 2rem 5rem rgba(31, 18, 64, 0.18);
 }
 
 * {
@@ -127,7 +179,7 @@ html {
 body {
   min-height: 100dvh;
   margin: 0;
-  background: var(--surface);
+  background: var(--bg);
   color: var(--ink);
   font-family: var(--font-body);
   font-size: var(--text-16);
@@ -144,7 +196,13 @@ textarea {
 button,
 a,
 select {
-  -webkit-tap-highlight-color: transparent;
+  -webkit-tap-highlight-color: var(--clear);
+}
+
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"] {
+  accent-color: var(--brand);
 }
 
 button {

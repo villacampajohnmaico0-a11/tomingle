@@ -14,7 +14,6 @@ import {
   Settings,
   SkipForward,
   Users,
-  UserRound,
   Video,
   X,
 } from 'lucide-react'
@@ -43,6 +42,12 @@ const mobileLayoutQuery = '(max-width: 48rem), (orientation: landscape) and (max
 
 function createMessageId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+}
+
+function getCountryFlag(country: string) {
+  return Array.from(country.toUpperCase(), (character) => (
+    String.fromCodePoint(character.charCodeAt(0) + 127397)
+  )).join('')
 }
 
 function readAgeConfirmation() {
@@ -86,9 +91,6 @@ export function ChatPage() {
   const [unread, setUnread] = useState(0)
   const [remoteHasVideoFrame, setRemoteHasVideoFrame] = useState(false)
   const [remoteVideoTimedOut, setRemoteVideoTimedOut] = useState(false)
-  const [remoteVideoPaused, setRemoteVideoPaused] = useState(false)
-  const [remoteCameraEnabled, setRemoteCameraEnabled] = useState(true)
-  const [remoteMicrophoneEnabled, setRemoteMicrophoneEnabled] = useState(true)
   const [playbackNeedsGesture, setPlaybackNeedsGesture] = useState(false)
   const [isMobile, setIsMobile] = useState(() => window.matchMedia(mobileLayoutQuery).matches)
   const [waitingHint, setWaitingHint] = useState(false)
@@ -153,9 +155,6 @@ export function ChatPage() {
       setWaitingHint(false)
       setRemoteHasVideoFrame(false)
       setRemoteVideoTimedOut(false)
-      setRemoteVideoPaused(false)
-      setRemoteCameraEnabled(true)
-      setRemoteMicrophoneEnabled(true)
       if (!signalingApiRef.current?.sendMediaState(localMediaStateRef.current.camera, localMediaStateRef.current.mic)) {
         setBanner({ tone: 'warning', text: 'Camera and microphone status could not be shared yet; it will be sent when you reconnect.' })
       }
@@ -177,9 +176,6 @@ export function ChatPage() {
       setMessages((current) => current.map((item) => (
         item.id === message.id ? { ...item, delivery: 'sent' } : item
       )))
-    } else if (message.type === 'media-state') {
-      setRemoteCameraEnabled(message.camera)
-      setRemoteMicrophoneEnabled(message.mic)
     } else if (message.type === 'match-scope') {
       setMatchScope(message.scope)
     } else if (message.type === 'peer-location') {
@@ -191,8 +187,6 @@ export function ChatPage() {
       setWaitingHint(false)
       setMatchScope(null)
       setPeerCountry('')
-      setRemoteCameraEnabled(true)
-      setRemoteMicrophoneEnabled(true)
       setPhaseState('idle')
       setBanner({ tone: 'warning', text: 'The other person left. Find another person whenever you’re ready.' })
     } else if (message.type === 'report-received') {
@@ -309,26 +303,6 @@ export function ChatPage() {
   }, [peer.remoteStream, setSpeakerOutput, speakerId, supportsSpeakerSelection])
 
   useEffect(() => {
-    const videoTracks = peer.remoteStream?.getVideoTracks() ?? []
-    const updatePausedState = () => {
-      setRemoteVideoPaused(videoTracks.some((track) => track.muted || track.readyState === 'ended'))
-    }
-    updatePausedState()
-    videoTracks.forEach((track) => {
-      track.addEventListener('mute', updatePausedState)
-      track.addEventListener('unmute', updatePausedState)
-      track.addEventListener('ended', updatePausedState)
-    })
-    return () => {
-      videoTracks.forEach((track) => {
-        track.removeEventListener('mute', updatePausedState)
-        track.removeEventListener('unmute', updatePausedState)
-        track.removeEventListener('ended', updatePausedState)
-      })
-    }
-  }, [peer.remoteStream])
-
-  useEffect(() => {
     if (phase !== 'searching') return
     const timer = window.setTimeout(() => setWaitingHint(true), 20_000)
     return () => window.clearTimeout(timer)
@@ -343,8 +317,7 @@ export function ChatPage() {
 
   const beginSearch = async () => {
     if (nearbyEnabled && !selectedCountry) {
-      setBanner({ tone: 'warning', text: 'Choose your country in settings before searching nearby.' })
-      setSettingsOpen(true)
+      setBanner({ tone: 'warning', text: 'Choose your country below before searching nearby.' })
       return
     }
     setBanner(null)
@@ -455,8 +428,6 @@ export function ChatPage() {
     setMessages([])
     setMatchScope(null)
     setPeerCountry('')
-    setRemoteCameraEnabled(true)
-    setRemoteMicrophoneEnabled(true)
     setWaitingHint(false)
     setBanner(null)
     setPhaseState('searching')
@@ -540,8 +511,6 @@ export function ChatPage() {
     setMessages([])
     setMatchScope(null)
     setPeerCountry('')
-    setRemoteCameraEnabled(true)
-    setRemoteMicrophoneEnabled(true)
     setReportBlockOpen(false)
     setReportOpen(false)
     setPhaseState('searching')
@@ -707,8 +676,13 @@ export function ChatPage() {
                   </span>
                 )}
                 {peerCountry && (
-                  <span className="peer-location-badge" role="status">
-                    <MapPin size={14} aria-hidden="true" /> {getCountryName(peerCountry)}
+                  <span
+                    className="peer-location-badge"
+                    role="status"
+                    aria-label={`Your chat partner's shared country: ${getCountryName(peerCountry)}`}
+                  >
+                    <span className="country-flag" aria-hidden="true">{getCountryFlag(peerCountry)}</span>
+                    {getCountryName(peerCountry)}
                   </span>
                 )}
               </div>
@@ -749,21 +723,6 @@ export function ChatPage() {
                     <SkipForward size={18} aria-hidden="true" /> Retry connection
                   </Button>
                 )}
-              </div>
-            )}
-            {connectionState === 'connected' && remoteVideoPaused && (
-              <div className="remote-media-badge" role="status">Remote video paused</div>
-            )}
-            {connectionState === 'connected' && !remoteCameraEnabled && (
-              <div className="remote-camera-off" role="status" aria-live="polite">
-                <span className="remote-camera-avatar"><UserRound size={36} aria-hidden="true" /></span>
-                <strong>Camera off</strong>
-                <span>Your chat partner turned off their camera.</span>
-              </div>
-            )}
-            {connectionState === 'connected' && !remoteMicrophoneEnabled && (
-              <div className="remote-mic-badge" role="status" aria-label="Your chat partner muted their microphone">
-                <MicOff size={16} aria-hidden="true" /> Muted
               </div>
             )}
             {connectionState === 'connected' && remoteHasVideoFrame && playbackNeedsGesture && (
@@ -926,7 +885,8 @@ export function ChatPage() {
 
       {phase === 'idle' && (
         <div className="search-start">
-          <div className="search-preferences">
+          <section className="search-preferences" aria-label="Location preferences">
+            <h3>Location preferences</h3>
             <Button
               variant="secondary"
               size="sm"
@@ -937,17 +897,36 @@ export function ChatPage() {
               <MapPin size={17} aria-hidden="true" />
               Match with people near me: {nearbyEnabled ? 'On' : 'Off'}
             </Button>
-            <span className="form-help">
+            <p className="form-help">
               {nearbyEnabled
                 ? selectedCountry
                   ? `Using your selected country: ${getCountryName(selectedCountry)}.`
-                  : 'Choose a country in settings before searching.'
+                  : 'Choose a country below before searching nearby.'
                 : 'Optional; off by default, so you can match with anyone.'}
-            </span>
-            <Button variant="ghost" size="sm" onClick={() => setSettingsOpen(true)}>
-              Choose country
+            </p>
+            <label className="search-country-field">
+              Your country for nearby matching
+              <select value={selectedCountry} disabled={!ageConfirmed} onChange={(event) => setSelectedCountry(event.target.value)}>
+                <option value="">Choose a country</option>
+                {countryOptions.map(({ code, name }) => (
+                  <option value={code} key={code}>{getCountryFlag(code)} {name}</option>
+                ))}
+              </select>
+            </label>
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-pressed={showCountry}
+              onClick={toggleShowCountry}
+              disabled={!selectedCountry}
+            >
+              {showCountry ? 'Stop sharing my country' : 'Show my country to people I match with'}
             </Button>
-          </div>
+            <p className="form-help">Your country is shown only when both people opt in.</p>
+            {(selectedCountry || nearbyEnabled || showCountry) && (
+              <Button variant="ghost" size="sm" onClick={clearLocation}>Clear my location</Button>
+            )}
+          </section>
           <Button size="lg" loading={media.busy} onClick={startSearch}>
             <UsersIcon /> Find a stranger
           </Button>
@@ -988,7 +967,7 @@ export function ChatPage() {
             <p>
               Your selected country is kept in server memory only while matching and in a conversation; it is not
               written to logs or a database. The other person sees your country only if you also enable sharing and
-              they enable it too. You can turn these options off or clear your country in settings.
+              they enable it too. You can turn these options off or clear your country in the pre-search panel.
             </p>
             <p>Location matching is optional and can fall back to matching anywhere. Read the <Link to="/privacy">Privacy policy</Link>.</p>
           </div>
@@ -1000,7 +979,7 @@ export function ChatPage() {
       )}
 
       {settingsOpen && (
-        <Modal title="Device and location settings" onClose={() => setSettingsOpen(false)}>
+        <Modal title="Device settings" onClose={() => setSettingsOpen(false)}>
           <div className="settings-grid">
             <label>
               Camera
@@ -1031,46 +1010,6 @@ export function ChatPage() {
             ) : (
               <p className="form-help">This browser does not support speaker selection; audio uses the system default.</p>
             )}
-            <section className="location-settings" aria-label="Location matchmaking settings">
-              <h3>Optional location matching</h3>
-              <p className="form-help">
-                Your country is selected manually. Location matching is off by default.
-                Update these choices before starting a search; clear location works immediately.
-                Location changes apply without saving; the save button applies to camera and audio devices.
-              </p>
-              <Button
-                variant="secondary"
-                aria-pressed={nearbyEnabled}
-                onClick={toggleNearby}
-                disabled={phase === 'searching' || phase === 'connecting' || phase === 'connected' || phase === 'reconnecting'}
-              >
-                <MapPin size={17} aria-hidden="true" /> Match with people near me: {nearbyEnabled ? 'On' : 'Off'}
-              </Button>
-              <label>
-                Your country for nearby matching
-                <select
-                  value={selectedCountry}
-                  disabled={!ageConfirmed || phase === 'searching' || phase === 'connecting' || phase === 'connected' || phase === 'reconnecting'}
-                  onChange={(event) => setSelectedCountry(event.target.value)}
-                >
-                  <option value="">Choose a country</option>
-                  {countryOptions.map(({ code, name }) => (
-                    <option value={code} key={code}>{name}</option>
-                  ))}
-                </select>
-              </label>
-              <Button
-                variant="secondary"
-                aria-pressed={showCountry}
-                onClick={toggleShowCountry}
-                disabled={!selectedCountry || phase === 'searching' || phase === 'connecting' || phase === 'connected' || phase === 'reconnecting'}
-              >
-                {showCountry ? 'Stop sharing my country' : 'Show my country to people I match with'}
-              </Button>
-              <span className="form-help">Your country is shown only when both people opt in.</span>
-              <Button variant="ghost" onClick={clearLocation}>Clear my location</Button>
-              {!ageConfirmed && <span className="form-help">Confirm that you are 18 or older before enabling location options.</span>}
-            </section>
           </div>
           <div className="settings-actions">
             <Button variant="secondary" onClick={() => setSettingsOpen(false)}>Cancel</Button>
