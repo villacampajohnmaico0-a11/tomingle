@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ClientMessage, ReportReason, ServerMessage, SignalPayload } from '../types'
+import type { ClientMessage, MatchPreferences, ReportReason, ServerMessage, SignalPayload } from '../types'
 
 export type SignalingStatus = 'offline' | 'connecting' | 'connected' | 'reconnecting' | 'error'
 
@@ -25,12 +25,15 @@ function isServerMessage(value: unknown): value is ServerMessage {
   const message = value as Record<string, unknown>
 
   if (message.type === 'matched') return typeof message.initiator === 'boolean'
+  if (message.type === 'presence') return typeof message.online === 'number' && Number.isSafeInteger(message.online) && message.online >= 0
+  if (message.type === 'match-scope') return message.scope === 'region' || message.scope === 'country' || message.scope === 'anywhere'
+  if (message.type === 'peer-location') return typeof message.country === 'string'
   if (message.type === 'signal') return Boolean(message.signal && typeof message.signal === 'object')
   if (message.type === 'chat') return typeof message.text === 'string'
     && (message.id === undefined || typeof message.id === 'string')
   if (message.type === 'chat-sent') return typeof message.id === 'string'
   if (message.type === 'media-state') return typeof message.camera === 'boolean' && typeof message.mic === 'boolean'
-  if (message.type === 'peer-left' || message.type === 'report-received') return true
+  if (message.type === 'peer-left' || message.type === 'peer-location-clear' || message.type === 'report-received') return true
   return message.type === 'error' && typeof message.message === 'string'
     && (message.requestId === undefined || typeof message.requestId === 'string')
 }
@@ -43,6 +46,7 @@ export function useSignaling(
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const stableTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const shouldJoin = useRef(false)
+  const preferencesRef = useRef<MatchPreferences>({ nearby: false, showLocation: false })
   const retryCount = useRef(0)
   const connectRef = useRef<(isReconnect: boolean) => void>(() => {})
   const handlerRef = useRef(onMessage)
@@ -109,7 +113,9 @@ export function useSignaling(
 
     socket.onopen = () => {
       updateStatus('connected')
-      if (shouldJoin.current) socket.send(JSON.stringify({ type: 'join' } satisfies ClientMessage))
+      if (shouldJoin.current) {
+        socket.send(JSON.stringify({ type: 'join', preferences: preferencesRef.current } satisfies ClientMessage))
+      }
       if (stableTimer.current) clearTimeout(stableTimer.current)
       stableTimer.current = setTimeout(() => { retryCount.current = 0 }, 30_000)
     }
@@ -175,15 +181,17 @@ export function useSignaling(
     connectRef.current = connect
   }, [connect])
 
-  const join = useCallback(() => {
+  const join = useCallback((preferences: MatchPreferences) => {
     if (shouldJoin.current) return
+    preferencesRef.current = preferences
     shouldJoin.current = true
-    if (!send({ type: 'join' })) connect(false)
+    if (!send({ type: 'join', preferences })) connect(false)
   }, [connect, send])
 
-  const next = useCallback(() => {
+  const next = useCallback((preferences: MatchPreferences) => {
+    preferencesRef.current = preferences
     shouldJoin.current = true
-    if (!send({ type: 'next' })) connect(true)
+    if (!send({ type: 'next', preferences })) connect(true)
   }, [connect, send])
 
   const leave = useCallback(() => {
@@ -200,14 +208,19 @@ export function useSignaling(
   const sendMediaState = useCallback((camera: boolean, mic: boolean) => (
     send({ type: 'media-state', camera, mic })
   ), [send])
+  const clearLocation = useCallback(() => {
+    preferencesRef.current = { nearby: false, showLocation: false }
+    return send({ type: 'clear-location' })
+  }, [send])
   const sendSignal = useCallback((signal: SignalPayload) => send({ type: 'signal', signal }), [send])
   const sendReport = useCallback((reason: ReportReason, note: string) => (
     send({ type: 'report', reason, note })
   ), [send])
-  const blockAndSkip = useCallback(() => {
+  const blockAndSkip = useCallback((preferences: MatchPreferences) => {
+    preferencesRef.current = preferences
     shouldJoin.current = true
     const blocked = send({ type: 'block' })
-    const skipped = send({ type: 'next' })
+    const skipped = send({ type: 'next', preferences })
     if (!blocked || !skipped) connect(true)
     return blocked && skipped
   }, [connect, send])
@@ -221,5 +234,5 @@ export function useSignaling(
     socket?.close(1000, 'Page closed')
   }, [])
 
-  return { status, join, next, leave, send, sendChat, sendMediaState, sendSignal, sendReport, blockAndSkip }
+  return { status, join, next, leave, send, sendChat, sendMediaState, clearLocation, sendSignal, sendReport, blockAndSkip }
 }

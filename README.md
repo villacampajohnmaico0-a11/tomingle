@@ -22,7 +22,7 @@ npm run dev:all
 ```
 
 The app listens on `https://localhost:5174`; the signaling server listens on
-port `3001`, and the frontend proxies `/signal` and `/health` to it.
+port `3001`, and the frontend proxies `/signal`, `/health`, and `/presence` to it.
 `npm run dev` is an alias for `npm run dev:all`. Vite generates a local
 self-signed certificate, so browsers show a certificate warning. Only bypass
 it when you recognize the local development server.
@@ -61,6 +61,8 @@ Vercel, open **Project → Settings → Environment Variables** and add:
 | `VITE_TURN_CREDENTIAL` | Optional TURN credential |
 
 Set these for Production and any Preview environment you use, then redeploy.
+The landing page's read-only online indicator derives its HTTPS `/presence`
+endpoint from `VITE_SIGNAL_URL`; no additional Vercel variable is required.
 Vite embeds `VITE_*` values into the public JavaScript bundle; they are not
 secrets. Do not put long-lived TURN credentials there. Use short-lived TURN
 credentials from a backend for a public deployment.
@@ -84,11 +86,16 @@ signaling host's environment settings, configure:
 | `MAX_PER_IP` | `5` (raise this if legitimate users share a public IP) |
 | `TRUST_PROXY` | `true` only if the host overwrites forwarding headers |
 | `LOG_LEVEL` | `info` |
+| `LOCATION_MATCH_TIMEOUT_MS` | `10000` |
+| `PRESENCE_THROTTLE_MS` | `3000` |
 
 Copy the signaling service's HTTPS hostname into Vercel as
 `VITE_SIGNAL_URL`, using `wss://` and the `/signal` path. Confirm its
 `https://<signaling-host>/health` responds before testing matchmaking. Vercel
 environment-variable changes apply only to new deployments.
+The same allowed origin must be listed for the public `/presence` endpoint.
+The server returns aggregate connection counts there with a short cache and
+CORS limited to `ALLOWED_ORIGINS`.
 
 The current matchmaking queue is in memory. Keep this backend to one instance:
 if you scale it horizontally, clients can land on different queues and fail
@@ -112,16 +119,43 @@ Copy `.env.example` to `.env` and set values for the local environment:
 | `TRUST_PROXY` | `false` | Read `X-Forwarded-For` only when behind a trusted reverse proxy |
 | `MAX_PER_IP` | `5` | Maximum simultaneous signaling connections per client IP |
 | `LOG_LEVEL` | `info` | Structured log verbosity: `error`, `warn`, `info`, or `debug` |
+| `LOCATION_MATCH_TIMEOUT_MS` | `10000` | Time before a nearby search falls back to anywhere |
+| `PRESENCE_THROTTLE_MS` | `3000` | Minimum interval between presence broadcasts |
 | `VITE_SIGNAL_URL` | empty | Production WebSocket endpoint; local dev uses the Vite proxy |
 | `VITE_TURN_URL` | empty | Optional comma-separated TURN server URLs |
 | `VITE_TURN_USERNAME` | empty | Optional TURN username; public if set in a Vite build |
 | `VITE_TURN_CREDENTIAL` | empty | Optional TURN credential; public if set in a Vite build |
 
 The server exposes `GET /health` with uptime, connected-client, and waiting
-queue counts. Its matchmaking queue, blocked IDs, rate counters, and temporary
-IP bans are in memory. Reports are appended to
+queue counts, plus online and active-call counts. `GET /presence` exposes the
+same live counts for the landing page and is cached for three seconds.
+`LOCATION_MATCH_TIMEOUT_MS` controls how long a nearby search waits before
+falling back; `PRESENCE_THROTTLE_MS` limits broadcast frequency. Its
+matchmaking queue, blocked IDs, rate counters, temporary IP bans, and any
+manually selected country code are held in memory. Reports are appended to
 `server/data/reports.jsonl`; they contain a timestamp, reason, optional note,
-and anonymous participant IDs, never video or chat content.
+and anonymous participant IDs, never location, video, or chat content.
+
+## Presence and optional country matching
+
+The online pill counts currently connected signaling sockets (typically
+browser tabs, not unique people). The waiting and active-call numbers are
+available from `/health` and `/presence`. The landing page reads `/presence`
+without opening a signaling socket and hides the pill if the endpoint cannot
+be reached.
+
+Nearby matching is optional, off by default, and uses a country selected
+manually from the ISO country list. Tomingle does not perform IP geolocation,
+use a third-party location provider, or request browser coordinates; therefore
+there is no `GEO_PROVIDER` setting. Manual selection avoids geolocation service
+cost, database licensing/size, and raw-IP location processing, but can be
+incorrect and does not provide region-level matching. The country code stays
+in server memory during matchmaking and the conversation only. The peer sees
+the country only if both participants enable sharing; no exact location or
+distance is sent. Users can clear the country in settings. Nearby searches
+prefer another waiting user who selected the same country, then fall back to
+anyone after `LOCATION_MATCH_TIMEOUT_MS`; users can always leave the option off
+to match with anyone.
 
 ## Tests and checks
 

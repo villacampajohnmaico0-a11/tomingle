@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
+import countryCodes from '../shared/country-codes.json' with { type: 'json' }
 
 const defaultOrigins = [
   'https://localhost:5174',
@@ -11,6 +12,7 @@ const defaultOrigins = [
   'https://192.168.1.11:5174',
 ]
 const allowedReasons = new Set(['inappropriate', 'spam', 'underage', 'harassment', 'other'])
+const allowedCountryCodes = new Set(countryCodes)
 const levels = { error: 0, warn: 1, info: 2, debug: 3 }
 
 function parseOrigins(value) {
@@ -88,7 +90,35 @@ function validateSignal(signal) {
 function normalizeMessage(parsed) {
   if (!isOptionalObject(parsed) || typeof parsed.type !== 'string') return { error: 'Invalid message format.' }
 
-  if (parsed.type === 'join' || parsed.type === 'next' || parsed.type === 'leave' || parsed.type === 'block') {
+  if (parsed.type === 'join' || parsed.type === 'next') {
+    if (!isOptionalObject(parsed)
+      || !Object.keys(parsed).every((key) => ['type', 'preferences'].includes(key))) {
+      return { error: 'Unexpected fields in message.' }
+    }
+    const preferences = parsed.preferences === undefined
+      ? { nearby: false, showLocation: false }
+      : parsed.preferences
+    if (!isOptionalObject(preferences)
+      || !Object.keys(preferences).every((key) => ['nearby', 'country', 'showLocation'].includes(key))
+      || typeof preferences.nearby !== 'boolean'
+      || (preferences.country !== undefined
+        && (typeof preferences.country !== 'string' || !allowedCountryCodes.has(preferences.country)))
+      || (preferences.showLocation !== undefined && typeof preferences.showLocation !== 'boolean')) {
+      return { error: 'Match preferences are invalid.' }
+    }
+    return {
+      message: {
+        type: parsed.type,
+        preferences: {
+          nearby: preferences.nearby,
+          ...(preferences.country === undefined ? {} : { country: preferences.country }),
+          showLocation: preferences.showLocation ?? false,
+        },
+      },
+    }
+  }
+
+  if (parsed.type === 'leave' || parsed.type === 'block' || parsed.type === 'clear-location') {
     return hasOnlyKeys(parsed, ['type']) ? { message: parsed } : { error: 'Unexpected fields in message.' }
   }
 
@@ -152,12 +182,31 @@ export function createSignalServer(options = {}) {
   const reportWindowMs = positiveInteger(options.reportWindowMs ?? 10 * 60 * 1000, 'REPORT_WINDOW_MS')
   const banDurationMs = positiveInteger(options.banDurationMs ?? 10 * 60 * 1000, 'BAN_DURATION_MS')
   const heartbeatMs = positiveInteger(options.heartbeatMs ?? 25_000, 'HEARTBEAT_MS')
+  const locationMatchTimeoutMs = positiveInteger(
+    options.locationMatchTimeoutMs ?? Number(process.env.LOCATION_MATCH_TIMEOUT_MS || 10_000),
+    'LOCATION_MATCH_TIMEOUT_MS',
+  )
+  const presenceThrottleMs = positiveInteger(
+    options.presenceThrottleMs ?? Number(process.env.PRESENCE_THROTTLE_MS || 3_000),
+    'PRESENCE_THROTTLE_MS',
+  )
   const clients = new Set()
   const waiting = []
   const connectionsByIp = new Map()
   const reportHistoryByIp = new Map()
   const bannedIps = new Map()
   const logThreshold = levels[logLevel] ?? levels.info
+  let presenceTimer = null
+  let lastPresenceBroadcastAt = 0
+
+  function getCounts() {
+    const activePairs = [...clients].filter((socket) => socket.peer && clients.has(socket.peer)).length / 2
+    return {
+      online: clients.size,
+      waiting: waiting.filter((socket) => socket.readyState === WebSocket.OPEN).length,
+      activeCalls: activePairs,
+    }
+  }
 
   function log(level, event, details = {}) {
     if ((levels[level] ?? levels.info) > logThreshold) return
@@ -168,7 +217,28 @@ export function createSignalServer(options = {}) {
   function send(socket, message) {
     if (socket.readyState !== WebSocket.OPEN) return false
     socket.send(JSON.stringify(message))
+    if (message.type === 'presence') socket.lastPresenceOnline = message.online
     return true
+  }
+
+  function broadcastPresence() {
+    presenceTimer = null
+    lastPresenceBroadcastAt = Date.now()
+    const { online } = getCounts()
+    for (const socket of clients) {
+      if (socket.lastPresenceOnline !== online) send(socket, { type: 'presence', online })
+    }
+  }
+
+  function schedulePresenceBroadcast() {
+    const wait = presenceThrottleMs - (Date.now() - lastPresenceBroadcastAt)
+    if (wait <= 0) {
+      broadcastPresence()
+      return
+    }
+    if (presenceTimer) return
+    presenceTimer = setTimeout(broadcastPresence, wait)
+    presenceTimer.unref()
   }
 
   function rejectUpgrade(socket, status, reason) {
@@ -187,6 +257,8 @@ export function createSignalServer(options = {}) {
   function removeFromQueue(socket) {
     const index = waiting.indexOf(socket)
     if (index !== -1) waiting.splice(index, 1)
+    if (socket.locationMatchTimer) clearTimeout(socket.locationMatchTimer)
+    socket.locationMatchTimer = null
   }
 
   function unpair(socket, { notifyPeer = true, rememberPair = false } = {}) {
@@ -202,6 +274,18 @@ export function createSignalServer(options = {}) {
     if (notifyPeer) send(peer, { type: 'peer-left' })
   }
 
+  function unregisterSocket(socket, code) {
+    if (!clients.has(socket)) return
+    removeFromQueue(socket)
+    unpair(socket)
+    clients.delete(socket)
+    const count = (connectionsByIp.get(socket.clientIp) ?? 1) - 1
+    if (count > 0) connectionsByIp.set(socket.clientIp, count)
+    else connectionsByIp.delete(socket.clientIp)
+    log('info', 'disconnect', { clientId: socket.id, code })
+    schedulePresenceBroadcast()
+  }
+
   function isCompatible(first, second) {
     return first !== second
       && first.readyState === WebSocket.OPEN
@@ -214,13 +298,28 @@ export function createSignalServer(options = {}) {
 
   function nextPair() {
     const queued = waiting.filter((socket) => socket.readyState === WebSocket.OPEN)
-    for (let firstIndex = queued.length - 1; firstIndex > 0; firstIndex -= 1) {
-      const randomIndex = Math.floor(Math.random() * (firstIndex + 1))
-      ;[queued[firstIndex], queued[randomIndex]] = [queued[randomIndex], queued[firstIndex]]
-    }
+
     for (let firstIndex = 0; firstIndex < queued.length; firstIndex += 1) {
       for (let secondIndex = firstIndex + 1; secondIndex < queued.length; secondIndex += 1) {
-        if (isCompatible(queued[firstIndex], queued[secondIndex])) return [queued[firstIndex], queued[secondIndex]]
+        const first = queued[firstIndex]
+        const second = queued[secondIndex]
+        if (!isCompatible(first, second)) continue
+        const firstFlexible = !first.preferences.nearby || first.nearbyExpired
+        const secondFlexible = !second.preferences.nearby || second.nearbyExpired
+        if (firstFlexible || secondFlexible) return { first, second, scope: 'anywhere' }
+      }
+    }
+
+    for (let firstIndex = 0; firstIndex < queued.length; firstIndex += 1) {
+      const first = queued[firstIndex]
+      if (!first.preferences.nearby || first.nearbyExpired || !first.preferences.country) continue
+      for (let secondIndex = firstIndex + 1; secondIndex < queued.length; secondIndex += 1) {
+        const second = queued[secondIndex]
+        if (second.preferences.nearby && !second.nearbyExpired
+          && first.preferences.country === second.preferences.country
+          && isCompatible(first, second)) {
+          return { first, second, scope: 'country' }
+        }
       }
     }
     return null
@@ -228,12 +327,12 @@ export function createSignalServer(options = {}) {
 
   function matchWaiting() {
     for (let index = waiting.length - 1; index >= 0; index -= 1) {
-      if (waiting[index].readyState !== WebSocket.OPEN) waiting.splice(index, 1)
+      if (waiting[index].readyState !== WebSocket.OPEN) removeFromQueue(waiting[index])
     }
 
     let pair = nextPair()
     while (pair) {
-      const [first, second] = pair
+      const { first, second, scope } = pair
       removeFromQueue(first)
       removeFromQueue(second)
       first.peer = second
@@ -243,6 +342,12 @@ export function createSignalServer(options = {}) {
       const firstInitiates = Math.random() < 0.5
       send(first, { type: 'matched', initiator: firstInitiates })
       send(second, { type: 'matched', initiator: !firstInitiates })
+      send(first, { type: 'match-scope', scope })
+      send(second, { type: 'match-scope', scope })
+      if (first.preferences.showLocation && second.preferences.showLocation) {
+        if (second.preferences.country) send(first, { type: 'peer-location', country: second.preferences.country })
+        if (first.preferences.country) send(second, { type: 'peer-location', country: first.preferences.country })
+      }
       log('info', 'match', { first: first.id, second: second.id })
       pair = nextPair()
     }
@@ -269,13 +374,24 @@ export function createSignalServer(options = {}) {
     return true
   }
 
-  function join(socket) {
+  function join(socket, preferences) {
     if (socket.peer || waiting.includes(socket) || socket.readyState !== WebSocket.OPEN) return
     if (waiting.length >= maxQueue) {
       send(socket, { type: 'error', message: 'The waiting queue is full. Please try again later.' })
       return
     }
+    socket.preferences = preferences
+    socket.nearbyExpired = false
     waiting.push(socket)
+    if (preferences.nearby) {
+      socket.locationMatchTimer = setTimeout(() => {
+        socket.locationMatchTimer = null
+        if (!waiting.includes(socket) || socket.readyState !== WebSocket.OPEN) return
+        socket.nearbyExpired = true
+        matchWaiting()
+      }, locationMatchTimeoutMs)
+      socket.locationMatchTimer.unref()
+    }
     matchWaiting()
   }
 
@@ -351,14 +467,26 @@ export function createSignalServer(options = {}) {
         removeFromQueue(socket)
         unpair(socket, { rememberPair: true })
       }
-      join(socket)
+      join(socket, message.preferences)
       return
     }
 
     if (message.type === 'leave') {
       removeFromQueue(socket)
       unpair(socket, { rememberPair: true })
+      socket.preferences = { nearby: false, showLocation: false }
       log('info', 'leave', { clientId: socket.id })
+      return
+    }
+
+    if (message.type === 'clear-location') {
+      if (!withinLimit(socket, 'clear-location', 3, 10_000)) return
+      socket.preferences = { nearby: false, showLocation: false }
+      socket.nearbyExpired = false
+      if (socket.locationMatchTimer) clearTimeout(socket.locationMatchTimer)
+      socket.locationMatchTimer = null
+      if (socket.peer) send(socket.peer, { type: 'peer-location-clear' })
+      matchWaiting()
       return
     }
 
@@ -453,12 +581,57 @@ export function createSignalServer(options = {}) {
   }
 
   const httpServer = createServer((request, response) => {
-    if (request.method === 'GET' && request.url === '/health') {
+    const origin = request.headers.origin
+    let pathname
+    try {
+      pathname = new URL(request.url ?? '/', 'http://localhost').pathname
+    } catch {
+      response.writeHead(400, { 'content-type': 'application/json; charset=utf-8' })
+      response.end(JSON.stringify({ error: 'Invalid request path' }))
+      return
+    }
+
+    if (pathname === '/presence') {
+      if (typeof origin === 'string' && !allowedOrigins.has(origin)) {
+        response.writeHead(403, { 'content-type': 'application/json; charset=utf-8', vary: 'Origin' })
+        response.end(JSON.stringify({ error: 'Origin not allowed' }))
+        return
+      }
+      if (request.method === 'OPTIONS') {
+        response.writeHead(204, {
+          ...(typeof origin === 'string' ? { 'access-control-allow-origin': origin } : {}),
+          'access-control-allow-methods': 'GET, OPTIONS',
+          'access-control-max-age': '600',
+          'cache-control': 'no-store',
+          vary: 'Origin',
+        })
+        response.end()
+        return
+      }
+      if (request.method !== 'GET') {
+        response.writeHead(405, { 'content-type': 'application/json; charset=utf-8', allow: 'GET, OPTIONS' })
+        response.end(JSON.stringify({ error: 'Method not allowed' }))
+        return
+      }
+      response.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, max-age=3',
+        ...(typeof origin === 'string' ? { 'access-control-allow-origin': origin } : {}),
+        vary: 'Origin',
+      })
+      response.end(JSON.stringify(getCounts()))
+      return
+    }
+
+    if (request.method === 'GET' && pathname === '/health') {
+      const counts = getCounts()
       response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       response.end(JSON.stringify({
         uptimeSeconds: Math.floor(process.uptime()),
-        connected: clients.size,
-        waiting: waiting.length,
+        connected: counts.online,
+        online: counts.online,
+        waiting: counts.waiting,
+        activeCalls: counts.activeCalls,
       }))
       return
     }
@@ -514,6 +687,8 @@ export function createSignalServer(options = {}) {
     clients.add(socket)
     connectionsByIp.set(socket.clientIp, (connectionsByIp.get(socket.clientIp) ?? 0) + 1)
     log('info', 'connect', { clientId: socket.id })
+    send(socket, { type: 'presence', online: clients.size })
+    schedulePresenceBroadcast()
 
     socket.on('pong', () => { socket.isAlive = true })
     socket.on('message', (raw, isBinary) => {
@@ -526,13 +701,7 @@ export function createSignalServer(options = {}) {
       log('warn', 'socket_error', { clientId: socket.id, error: error.message })
     })
     socket.on('close', (code) => {
-      removeFromQueue(socket)
-      unpair(socket)
-      clients.delete(socket)
-      const count = (connectionsByIp.get(socket.clientIp) ?? 1) - 1
-      if (count > 0) connectionsByIp.set(socket.clientIp, count)
-      else connectionsByIp.delete(socket.clientIp)
-      log('info', 'disconnect', { clientId: socket.id, code })
+      unregisterSocket(socket, code)
     })
   })
 
@@ -542,6 +711,7 @@ export function createSignalServer(options = {}) {
   const heartbeat = setInterval(() => {
     for (const socket of webSocketServer.clients) {
       if (!socket.isAlive) {
+        unregisterSocket(socket, 'heartbeat_timeout')
         socket.terminate()
         continue
       }
@@ -568,6 +738,10 @@ export function createSignalServer(options = {}) {
 
   async function close() {
     clearInterval(heartbeat)
+    if (presenceTimer) clearTimeout(presenceTimer)
+    for (const socket of clients) {
+      if (socket.locationMatchTimer) clearTimeout(socket.locationMatchTimer)
+    }
     for (const socket of webSocketServer.clients) socket.close(1001, 'Server shutting down')
     await new Promise((resolve, reject) => {
       webSocketServer.close((error) => error ? reject(error) : resolve())

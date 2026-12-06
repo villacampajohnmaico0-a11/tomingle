@@ -16,6 +16,7 @@ async function createTestService(t, options = {}) {
     allowedOrigins: [origin],
     reportPath: path.join(directory, 'reports.jsonl'),
     heartbeatMs: 60_000,
+    logLevel: 'error',
     ...options,
   })
   await service.ready
@@ -33,9 +34,24 @@ async function createTestService(t, options = {}) {
 function openClient(url, headers = { Origin: origin }) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url, { headers })
+    socket.receivedMessages = []
+    socket.on('message', (data) => socket.receivedMessages.push(JSON.parse(data.toString())))
     socket.once('open', () => resolve(socket))
     socket.once('error', reject)
   })
+}
+
+function delay(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds))
+}
+
+async function waitFor(predicate, timeoutMs = 1500) {
+  const end = Date.now() + timeoutMs
+  while (Date.now() < end) {
+    if (await predicate()) return
+    await delay(10)
+  }
+  assert.fail('Timed out waiting for the expected state.')
 }
 
 function nextMessage(socket, predicate, timeoutMs = 1500) {
@@ -312,7 +328,18 @@ test('serves a health endpoint and rejects an unlisted origin', async (t) => {
   const healthBody = await health.json()
   assert.equal(typeof healthBody.uptimeSeconds, 'number')
   assert.equal(healthBody.connected, 0)
+  assert.equal(healthBody.online, 0)
   assert.equal(healthBody.waiting, 0)
+  assert.equal(healthBody.activeCalls, 0)
+
+  const presence = await fetch(`http://127.0.0.1:${address.port}/presence`, { headers: { Origin: origin } })
+  assert.equal(presence.status, 200)
+  assert.equal(presence.headers.get('access-control-allow-origin'), origin)
+  assert.deepEqual(await presence.json(), { online: 0, waiting: 0, activeCalls: 0 })
+  const deniedPresence = await fetch(`http://127.0.0.1:${address.port}/presence`, {
+    headers: { Origin: 'https://not-allowed.test' },
+  })
+  assert.equal(deniedPresence.status, 403)
 
   await new Promise((resolve, reject) => {
     const client = new WebSocket(url, { headers: { Origin: 'https://not-allowed.test' } })
@@ -327,9 +354,230 @@ test('serves a health endpoint and rejects an unlisted origin', async (t) => {
     })
   })
 
-  test('rejects invalid server configuration instead of silently weakening limits', () => {
-    assert.throws(() => createSignalServer({ port: 0, maxPerIp: 0 }), /MAX_PER_IP must be a positive integer/)
-    assert.throws(() => createSignalServer({ port: 0, logLevel: 'verbose' }), /LOG_LEVEL must be/)
-    assert.throws(() => createSignalServer({ port: 0, trustProxy: 'yes' }), /TRUST_PROXY must be/)
+})
+
+test('rejects invalid server configuration instead of silently weakening limits', () => {
+  assert.throws(() => createSignalServer({ port: 0, maxPerIp: 0 }), /MAX_PER_IP must be a positive integer/)
+  assert.throws(() => createSignalServer({ port: 0, logLevel: 'verbose' }), /LOG_LEVEL must be/)
+  assert.throws(() => createSignalServer({ port: 0, trustProxy: 'yes' }), /TRUST_PROXY must be/)
+  assert.throws(() => createSignalServer({ port: 0, locationMatchTimeoutMs: 0 }), /LOCATION_MATCH_TIMEOUT_MS must be/)
+  assert.throws(() => createSignalServer({ port: 0, presenceThrottleMs: 0 }), /PRESENCE_THROTTLE_MS must be/)
+})
+
+test('presence reports real socket counts as clients connect and disconnect', async (t) => {
+  const { service, url } = await createTestService(t, { presenceThrottleMs: 25 })
+  const address = service.httpServer.address()
+  assert(address && typeof address !== 'string')
+  const presenceUrl = `http://127.0.0.1:${address.port}/presence`
+  const getPresence = async () => {
+    const response = await fetch(presenceUrl, { headers: { Origin: origin } })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+
+  const first = await openClient(url)
+  const second = await openClient(url)
+  t.after(() => {
+    first.close()
+    second.close()
   })
+  await waitFor(() => first.receivedMessages.some((message) => message.type === 'presence' && message.online === 1))
+  await waitFor(() => second.receivedMessages.some((message) => message.type === 'presence' && message.online === 2))
+  await waitFor(() => first.receivedMessages.some((message) => message.type === 'presence' && message.online === 2))
+  await waitFor(async () => (await getPresence()).online === 2)
+
+  const firstMatch = nextMessage(first, (message) => message.type === 'matched')
+  const secondMatch = nextMessage(second, (message) => message.type === 'matched')
+  first.send(JSON.stringify({ type: 'join' }))
+  second.send(JSON.stringify({ type: 'join' }))
+  await Promise.all([firstMatch, secondMatch])
+  await waitFor(async () => {
+    const counts = await getPresence()
+    return counts.waiting === 0 && counts.activeCalls === 1
+  })
+
+  const updatedPresence = nextMessage(first, (message) => message.type === 'presence' && message.online === 1)
+  second.close()
+  await updatedPresence
+  await waitFor(async () => (await getPresence()).online === 1)
+  const health = await fetch(`http://127.0.0.1:${address.port}/health`)
+  assert.equal((await health.json()).connected, 1)
+})
+
+test('throttles presence broadcasts while keeping the newest real count', async (t) => {
+  const { url } = await createTestService(t, { presenceThrottleMs: 500 })
+  const first = await openClient(url)
+  t.after(() => first.close())
+  await waitFor(() => first.receivedMessages.some((message) => message.type === 'presence' && message.online === 1))
+
+  const second = await openClient(url)
+  const third = await openClient(url)
+  t.after(() => {
+    second.close()
+    third.close()
+  })
+  await delay(550)
+  const rises = first.receivedMessages
+    .filter((message) => message.type === 'presence' && message.online > 1)
+    .map((message) => message.online)
+  assert.deepEqual(rises, [3])
+
+  second.close()
+  third.close()
+  await delay(550)
+  const falls = first.receivedMessages
+    .filter((message) => message.type === 'presence' && message.online === 1)
+  assert.equal(falls.length, 2)
+})
+
+test('removes heartbeat-failed sockets from live presence immediately', async (t) => {
+  const { service, url } = await createTestService(t, { heartbeatMs: 20 })
+  const address = service.httpServer.address()
+  assert(address && typeof address !== 'string')
+  const client = await openClient(url)
+  t.after(() => client.close())
+  await waitFor(() => client.receivedMessages.some((message) => message.type === 'presence' && message.online === 1))
+
+  const [serverSocket] = service.webSocketServer.clients
+  assert(serverSocket)
+  serverSocket.isAlive = false
+  await waitFor(async () => {
+    const response = await fetch(`http://127.0.0.1:${address.port}/presence`, { headers: { Origin: origin } })
+    return (await response.json()).online === 0
+  })
+})
+
+test('prefers the same selected country and shares it only with mutual consent', async (t) => {
+  const { url } = await createTestService(t)
+  const first = await openClient(url, { Origin: origin, 'X-Forwarded-For': '203.0.113.1' })
+  const second = await openClient(url, { Origin: origin, 'X-Forwarded-For': '203.0.113.2' })
+  t.after(() => {
+    first.close()
+    second.close()
+  })
+  const firstMatch = nextMessage(first, (message) => message.type === 'matched')
+  const secondMatch = nextMessage(second, (message) => message.type === 'matched')
+  const firstScope = nextMessage(first, (message) => message.type === 'match-scope')
+  const secondScope = nextMessage(second, (message) => message.type === 'match-scope')
+  const firstLocation = nextMessage(first, (message) => message.type === 'peer-location')
+  const secondLocation = nextMessage(second, (message) => message.type === 'peer-location')
+  const preferences = { nearby: true, country: 'PH', showLocation: true }
+  first.send(JSON.stringify({ type: 'join', preferences }))
+  second.send(JSON.stringify({ type: 'join', preferences }))
+
+  const firstMatched = await firstMatch
+  const secondMatched = await secondMatch
+  assert.equal(firstMatched.type, 'matched')
+  assert.equal(secondMatched.type, 'matched')
+  assert.notEqual(firstMatched.initiator, secondMatched.initiator)
+  assert.deepEqual(await firstScope, { type: 'match-scope', scope: 'country' })
+  assert.deepEqual(await secondScope, { type: 'match-scope', scope: 'country' })
+  assert.deepEqual(await firstLocation, { type: 'peer-location', country: 'PH' })
+  assert.deepEqual(await secondLocation, { type: 'peer-location', country: 'PH' })
+  await delay(10)
+  for (const received of [...first.receivedMessages, ...second.receivedMessages]) {
+    const encoded = JSON.stringify(received)
+    assert.doesNotMatch(encoded, /203\.0\.113\.[12]|latitude|longitude|coordinates/i)
+  }
+  assert.deepEqual(
+    Object.keys(first.receivedMessages.find((message) => message.type === 'peer-location')).sort(),
+    ['country', 'type'],
+  )
+})
+
+test('does not disclose country unless both matched users opt in', async (t) => {
+  const { url } = await createTestService(t)
+  const first = await openClient(url)
+  const second = await openClient(url)
+  t.after(() => {
+    first.close()
+    second.close()
+  })
+  const firstMatch = nextMessage(first, (message) => message.type === 'matched')
+  const secondMatch = nextMessage(second, (message) => message.type === 'matched')
+  const firstScope = nextMessage(first, (message) => message.type === 'match-scope')
+  const secondScope = nextMessage(second, (message) => message.type === 'match-scope')
+  first.send(JSON.stringify({ type: 'join', preferences: { nearby: true, country: 'PH', showLocation: true } }))
+  second.send(JSON.stringify({ type: 'join', preferences: { nearby: true, country: 'PH', showLocation: false } }))
+  await Promise.all([firstMatch, secondMatch, firstScope, secondScope])
+  await delay(30)
+  assert.equal(first.receivedMessages.some((message) => message.type === 'peer-location'), false)
+  assert.equal(second.receivedMessages.some((message) => message.type === 'peer-location'), false)
+})
+
+test('falls back to anywhere after the nearby matching timeout', async (t) => {
+  const { url } = await createTestService(t, { locationMatchTimeoutMs: 35 })
+  const first = await openClient(url)
+  const second = await openClient(url)
+  t.after(() => {
+    first.close()
+    second.close()
+  })
+  const firstMatch = nextMessage(first, (message) => message.type === 'matched')
+  const secondMatch = nextMessage(second, (message) => message.type === 'matched')
+  const firstScope = nextMessage(first, (message) => message.type === 'match-scope')
+  const secondScope = nextMessage(second, (message) => message.type === 'match-scope')
+  first.send(JSON.stringify({ type: 'join', preferences: { nearby: true, country: 'PH', showLocation: false } }))
+  second.send(JSON.stringify({ type: 'join', preferences: { nearby: true, country: 'US', showLocation: false } }))
+  await Promise.all([firstMatch, secondMatch])
+  assert.deepEqual(await firstScope, { type: 'match-scope', scope: 'anywhere' })
+  assert.deepEqual(await secondScope, { type: 'match-scope', scope: 'anywhere' })
+})
+
+test('matches a nearby user with a user who leaves nearby matching off', async (t) => {
+  const { url } = await createTestService(t)
+  const nearby = await openClient(url)
+  const anywhere = await openClient(url)
+  t.after(() => {
+    nearby.close()
+    anywhere.close()
+  })
+  const nearbyMatch = nextMessage(nearby, (message) => message.type === 'matched')
+  const anywhereMatch = nextMessage(anywhere, (message) => message.type === 'matched')
+  const nearbyScope = nextMessage(nearby, (message) => message.type === 'match-scope')
+  const anywhereScope = nextMessage(anywhere, (message) => message.type === 'match-scope')
+  nearby.send(JSON.stringify({ type: 'join', preferences: { nearby: true, country: 'PH', showLocation: false } }))
+  anywhere.send(JSON.stringify({ type: 'join', preferences: { nearby: false, showLocation: false } }))
+  await Promise.all([nearbyMatch, anywhereMatch])
+  assert.deepEqual(await nearbyScope, { type: 'match-scope', scope: 'anywhere' })
+  assert.deepEqual(await anywhereScope, { type: 'match-scope', scope: 'anywhere' })
+})
+
+test('validates match preferences and ISO country codes', async (t) => {
+  const { url } = await createTestService(t)
+  const client = await openClient(url)
+  t.after(() => client.close())
+
+  const invalidPreference = nextMessage(client, (message) => message.type === 'error')
+  client.send(JSON.stringify({ type: 'join', preferences: { nearby: 'yes', showLocation: false } }))
+  assert.match((await invalidPreference).message, /Match preferences are invalid/)
+
+  const invalidCountry = nextMessage(client, (message) => message.type === 'error')
+  client.send(JSON.stringify({ type: 'join', preferences: { nearby: true, country: 'ZZ', showLocation: false } }))
+  assert.match((await invalidCountry).message, /Match preferences are invalid/)
+
+  const invalidDisclosure = nextMessage(client, (message) => message.type === 'error')
+  client.send(JSON.stringify({ type: 'next', preferences: { nearby: false, country: 'PH', showLocation: 1 } }))
+  assert.match((await invalidDisclosure).message, /Match preferences are invalid/)
+})
+
+test('clears selected location from the active session and the peer display', async (t) => {
+  const { url } = await createTestService(t)
+  const first = await openClient(url)
+  const second = await openClient(url)
+  t.after(() => {
+    first.close()
+    second.close()
+  })
+  const firstMatch = nextMessage(first, (message) => message.type === 'matched')
+  const secondMatch = nextMessage(second, (message) => message.type === 'matched')
+  const firstLocation = nextMessage(first, (message) => message.type === 'peer-location')
+  const secondLocation = nextMessage(second, (message) => message.type === 'peer-location')
+  first.send(JSON.stringify({ type: 'join', preferences: { nearby: true, country: 'PH', showLocation: true } }))
+  second.send(JSON.stringify({ type: 'join', preferences: { nearby: true, country: 'PH', showLocation: true } }))
+  await Promise.all([firstMatch, secondMatch, firstLocation, secondLocation])
+
+  const peerNotice = nextMessage(second, (message) => message.type === 'peer-location-clear')
+  first.send(JSON.stringify({ type: 'clear-location' }))
+  assert.deepEqual(await peerNotice, { type: 'peer-location-clear' })
 })

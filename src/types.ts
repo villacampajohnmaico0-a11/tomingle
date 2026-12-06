@@ -9,8 +9,18 @@ export type ReportReason =
   | 'harassment'
   | 'other'
 
+export interface MatchPreferences {
+  nearby: boolean
+  country?: string
+  showLocation: boolean
+}
+
 export type ServerMessage =
   | { type: 'matched'; initiator: boolean }
+  | { type: 'presence'; online: number }
+  | { type: 'match-scope'; scope: 'region' | 'country' | 'anywhere' }
+  | { type: 'peer-location'; country: string }
+  | { type: 'peer-location-clear' }
   | { type: 'signal'; signal: SignalPayload }
   | { type: 'chat'; text: string; id?: string }
   | { type: 'chat-sent'; id: string }
@@ -20,8 +30,9 @@ export type ServerMessage =
   | { type: 'error'; message: string; requestId?: string }
 
 export type ClientMessage =
-  | { type: 'join' }
-  | { type: 'next' }
+  | { type: 'join'; preferences: MatchPreferences }
+  | { type: 'next'; preferences: MatchPreferences }
+  | { type: 'clear-location' }
   | { type: 'leave' }
   | { type: 'signal'; signal: SignalPayload }
   | { type: 'chat'; text: string; id?: string }

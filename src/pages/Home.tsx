@@ -3,16 +3,22 @@ import { useNavigate } from 'react-router-dom'
 import { Button } from '../components/Button'
 import { Footer } from '../components/Footer'
 import { Header } from '../components/Header'
+import { OnlineIndicator } from '../components/OnlineIndicator'
+import { usePresence } from '../hooks/usePresence'
 
 export function Home() {
   const navigate = useNavigate()
+  const onlineCount = usePresence()
 
   return (
     <main className="home">
       <Header />
       <section className="hero-section">
         <div className="hero-copy">
-          <div className="eyebrow"><span className="status-dot" /> Peer-to-peer video chat</div>
+          <div className="hero-eyebrow-row">
+            <div className="eyebrow"><span className="status-dot" /> Peer-to-peer video chat</div>
+            <OnlineIndicator online={onlineCount} />
+          </div>
           <h1>Meet someone<br /><em>unexpected.</em></h1>
           <p className="hero-lede">
             A spontaneous way to meet new people through video. Start a conversation,

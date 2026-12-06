@@ -5,6 +5,7 @@ import {
   CheckCircle,
   Flag,
   Maximize,
+  MapPin,
   MessageCircle,
   Mic,
   MicOff,
@@ -17,16 +18,19 @@ import {
   Video,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type TouchEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type TouchEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import countryCodes from '../../shared/country-codes.json'
 import { Button } from '../components/Button'
 import { ConnectionStatus, type ConnectionState } from '../components/ConnectionStatus'
 import { Logo } from '../components/Logo'
 import { Modal } from '../components/Modal'
+import { OnlineIndicator } from '../components/OnlineIndicator'
 import { useMedia } from '../hooks/useMedia'
 import { usePeerConnection } from '../hooks/usePeerConnection'
+import { usePresence } from '../hooks/usePresence'
 import { useSignaling, type SignalingStatus } from '../hooks/useSignaling'
-import type { ChatMessage, ReportReason, ServerMessage } from '../types'
+import type { ChatMessage, MatchPreferences, ReportReason, ServerMessage } from '../types'
 
 const reportReasons: { value: ReportReason; label: string }[] = [
   { value: 'inappropriate', label: 'Inappropriate behavior' },
@@ -44,6 +48,14 @@ function createMessageId() {
 function readAgeConfirmation() {
   try {
     return window.localStorage.getItem('tomingle-adult-confirmed') === 'true'
+  } catch {
+    return false
+  }
+}
+
+function readLocationConsent() {
+  try {
+    return window.localStorage.getItem('tomingle-location-consent') === 'true'
   } catch {
     return false
   }
@@ -88,10 +100,39 @@ export function ChatPage() {
   const [ageGateOpen, setAgeGateOpen] = useState(false)
   const [ageConfirmed, setAgeConfirmed] = useState(readAgeConfirmation)
   const [ageChecked, setAgeChecked] = useState(false)
+  const [ageGatePurpose, setAgeGatePurpose] = useState<'search' | 'nearby' | 'show-country'>('search')
+  const [locationConsentOpen, setLocationConsentOpen] = useState(false)
+  const [locationConsentPurpose, setLocationConsentPurpose] = useState<'nearby' | 'show-country'>('nearby')
+  const [locationConsent, setLocationConsent] = useState(readLocationConsent)
+  const [nearbyEnabled, setNearbyEnabled] = useState(false)
+  const [selectedCountry, setSelectedCountry] = useState('')
+  const [showCountry, setShowCountry] = useState(false)
+  const [matchScope, setMatchScope] = useState<'region' | 'country' | 'anywhere' | null>(null)
+  const [peerCountry, setPeerCountry] = useState('')
   const [reportBlockOpen, setReportBlockOpen] = useState(false)
 
   const media = useMedia()
+  const onlineCount = usePresence()
+  const countryNames = useMemo(
+    () => new Intl.DisplayNames([navigator.language], { type: 'region' }),
+    [],
+  )
   const { stream, speakerId, supportsSpeakerSelection, setSpeakerOutput } = media
+  const getCountryName = (country: string) => countryNames.of(country) ?? country
+  const countryOptions = useMemo(
+    () => {
+      const displayNames = new Intl.DisplayNames([navigator.language], { type: 'region' })
+      return countryCodes
+        .map((country) => ({ code: country, name: displayNames.of(country) ?? country }))
+        .sort((first, second) => first.name.localeCompare(second.name, navigator.language))
+    },
+    [],
+  )
+  const matchPreferences = (): MatchPreferences => ({
+    nearby: nearbyEnabled,
+    ...(selectedCountry ? { country: selectedCountry } : {}),
+    showLocation: showCountry,
+  })
   const setPhaseState = useCallback((next: ConnectionState) => {
     phaseRef.current = next
     setPhase(next)
@@ -107,6 +148,8 @@ export function ChatPage() {
     if (message.type === 'matched') {
       setBanner(null)
       setMessages([])
+      setMatchScope(null)
+      setPeerCountry('')
       setWaitingHint(false)
       setRemoteHasVideoFrame(false)
       setRemoteVideoTimedOut(false)
@@ -137,9 +180,17 @@ export function ChatPage() {
     } else if (message.type === 'media-state') {
       setRemoteCameraEnabled(message.camera)
       setRemoteMicrophoneEnabled(message.mic)
+    } else if (message.type === 'match-scope') {
+      setMatchScope(message.scope)
+    } else if (message.type === 'peer-location') {
+      setPeerCountry(message.country)
+    } else if (message.type === 'peer-location-clear') {
+      setPeerCountry('')
     } else if (message.type === 'peer-left') {
       peerApiRef.current?.close()
       setWaitingHint(false)
+      setMatchScope(null)
+      setPeerCountry('')
       setRemoteCameraEnabled(true)
       setRemoteMicrophoneEnabled(true)
       setPhaseState('idle')
@@ -291,6 +342,11 @@ export function ChatPage() {
   }, [])
 
   const beginSearch = async () => {
+    if (nearbyEnabled && !selectedCountry) {
+      setBanner({ tone: 'warning', text: 'Choose your country in settings before searching nearby.' })
+      setSettingsOpen(true)
+      return
+    }
     setBanner(null)
     setMessages([])
     setDraft('')
@@ -299,7 +355,7 @@ export function ChatPage() {
     try {
       await media.requestMedia()
       setPhaseState('searching')
-      signaling.join()
+      signaling.join(matchPreferences())
     } catch (error) {
       setPhaseState('error')
       setBanner({ tone: 'error', text: error instanceof Error ? error.message : 'Camera and microphone access failed.' })
@@ -309,6 +365,7 @@ export function ChatPage() {
   const startSearch = () => {
     if (phase !== 'idle' && phase !== 'error') return
     if (!ageConfirmed) {
+      setAgeGatePurpose('search')
       setAgeGateOpen(true)
       return
     }
@@ -327,18 +384,83 @@ export function ChatPage() {
     }
     setAgeConfirmed(true)
     setAgeGateOpen(false)
-    void beginSearch()
+    if (ageGatePurpose === 'search') {
+      void beginSearch()
+    } else {
+      requestLocationConsent(ageGatePurpose)
+    }
+  }
+
+  const requestLocationConsent = (purpose: 'nearby' | 'show-country') => {
+    setLocationConsentPurpose(purpose)
+    if (locationConsent) {
+      if (purpose === 'nearby') setNearbyEnabled(true)
+      else setShowCountry(true)
+      return
+    }
+    setLocationConsentOpen(true)
+  }
+
+  const toggleNearby = () => {
+    if (nearbyEnabled) {
+      setNearbyEnabled(false)
+      return
+    }
+    if (!ageConfirmed) {
+      setAgeGatePurpose('nearby')
+      setAgeGateOpen(true)
+      return
+    }
+    requestLocationConsent('nearby')
+  }
+
+  const toggleShowCountry = () => {
+    if (showCountry) {
+      setShowCountry(false)
+      return
+    }
+    if (!ageConfirmed) {
+      setAgeGatePurpose('show-country')
+      setAgeGateOpen(true)
+      return
+    }
+    requestLocationConsent('show-country')
+  }
+
+  const acceptLocationConsent = () => {
+    try {
+      window.localStorage.setItem('tomingle-location-consent', 'true')
+    } catch {
+      setBanner({ tone: 'warning', text: 'Location consent will only be remembered for this visit.' })
+    }
+    setLocationConsent(true)
+    if (locationConsentPurpose === 'nearby') setNearbyEnabled(true)
+    else setShowCountry(true)
+    setLocationConsentOpen(false)
+  }
+
+  const clearLocation = () => {
+    const cleared = signaling.clearLocation()
+    setSelectedCountry('')
+    setNearbyEnabled(false)
+    setShowCountry(false)
+    setPeerCountry('')
+    if (!cleared) {
+      setBanner({ tone: 'warning', text: 'Your location is cleared locally. The signaling connection could not confirm the server-side update yet.' })
+    }
   }
 
   const moveToNext = () => {
     peer.close()
     setMessages([])
+    setMatchScope(null)
+    setPeerCountry('')
     setRemoteCameraEnabled(true)
     setRemoteMicrophoneEnabled(true)
     setWaitingHint(false)
     setBanner(null)
     setPhaseState('searching')
-    signaling.next()
+    signaling.next(matchPreferences())
   }
 
   const retrySearch = () => {
@@ -350,7 +472,7 @@ export function ChatPage() {
     setWaitingHint(false)
     setBanner(null)
     setPhaseState('searching')
-    signaling.next()
+    signaling.next(matchPreferences())
   }
 
   const endChat = () => {
@@ -410,12 +532,14 @@ export function ChatPage() {
   }
 
   const blockAndSkip = () => {
-    if (!signaling.blockAndSkip()) {
+    if (!signaling.blockAndSkip(matchPreferences())) {
       setBanner({ tone: 'error', text: 'The block could not be sent because the signaling service is disconnected.' })
       return
     }
     peer.close()
     setMessages([])
+    setMatchScope(null)
+    setPeerCountry('')
     setRemoteCameraEnabled(true)
     setRemoteMicrophoneEnabled(true)
     setReportBlockOpen(false)
@@ -536,7 +660,10 @@ export function ChatPage() {
     <main className="chat-page">
       <header className="chat-header">
         <Logo compact />
-        <ConnectionStatus state={connectionState} />
+        <div className="chat-header-status">
+          <ConnectionStatus state={connectionState} />
+          <OnlineIndicator online={onlineCount} />
+        </div>
         <div className="chat-header-actions">
           <Button
             variant="secondary"
@@ -572,13 +699,31 @@ export function ChatPage() {
               onLoadedData={handleRemoteVideoFrame}
               onPlaying={handleRemoteVideoFrame}
             />
+            {connectionState === 'connected' && (matchScope || peerCountry) && (
+              <div className="match-info">
+                {matchScope && (
+                  <span className="match-scope-badge" role="status">
+                    Matched {matchScope === 'anywhere' ? 'anywhere' : `in your ${matchScope}`}
+                  </span>
+                )}
+                {peerCountry && (
+                  <span className="peer-location-badge" role="status">
+                    <MapPin size={14} aria-hidden="true" /> {getCountryName(peerCountry)}
+                  </span>
+                )}
+              </div>
+            )}
             {connectionState !== 'connected' && (
               <div className="match-state">
                 {connectionState === 'searching' || connectionState === 'connecting' || connectionState === 'reconnecting' ? (
                   <>
                     <div className="radar" aria-hidden="true"><UsersIcon /></div>
                     <h2>{connectionState === 'searching' ? 'Searching for a person' : connectionState === 'reconnecting' ? 'Reconnecting' : 'Establishing your connection'}</h2>
-                    <p>{connectionState === 'searching' ? 'Waiting for another person to join…' : 'Please stay on this page while we connect.'}</p>
+                    <p>{connectionState === 'searching'
+                      ? onlineCount === null
+                        ? 'Waiting for another person to join…'
+                        : `${onlineCount} ${onlineCount === 1 ? 'person' : 'people'} online. Looking for a compatible match.`
+                      : 'Please stay on this page while we connect.'}</p>
                     {waitingHint && connectionState === 'searching' && (
                       <p className="waiting-hint">No match has joined yet. You can keep waiting or try again later.</p>
                     )}
@@ -781,6 +926,28 @@ export function ChatPage() {
 
       {phase === 'idle' && (
         <div className="search-start">
+          <div className="search-preferences">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="nearby-toggle"
+              aria-pressed={nearbyEnabled}
+              onClick={toggleNearby}
+            >
+              <MapPin size={17} aria-hidden="true" />
+              Match with people near me: {nearbyEnabled ? 'On' : 'Off'}
+            </Button>
+            <span className="form-help">
+              {nearbyEnabled
+                ? selectedCountry
+                  ? `Using your selected country: ${getCountryName(selectedCountry)}.`
+                  : 'Choose a country in settings before searching.'
+                : 'Optional; off by default, so you can match with anyone.'}
+            </span>
+            <Button variant="ghost" size="sm" onClick={() => setSettingsOpen(true)}>
+              Choose country
+            </Button>
+          </div>
           <Button size="lg" loading={media.busy} onClick={startSearch}>
             <UsersIcon /> Find a stranger
           </Button>
@@ -806,13 +973,34 @@ export function ChatPage() {
           </label>
           <div className="modal-actions">
             <Button variant="secondary" onClick={() => setAgeGateOpen(false)}>Cancel</Button>
-            <Button onClick={confirmAge}>Continue</Button>
+            <Button onClick={confirmAge}>{ageGatePurpose === 'search' ? 'Continue' : 'Continue to location options'}</Button>
+          </div>
+        </Modal>
+      )}
+
+      {locationConsentOpen && (
+        <Modal title="Optional location choices" onClose={() => setLocationConsentOpen(false)}>
+          <div className="age-notice">
+            <p>
+              Nearby matching uses only the country you choose manually. Tomingle does not look up your IP location,
+              request precise device location, or collect coordinates.
+            </p>
+            <p>
+              Your selected country is kept in server memory only while matching and in a conversation; it is not
+              written to logs or a database. The other person sees your country only if you also enable sharing and
+              they enable it too. You can turn these options off or clear your country in settings.
+            </p>
+            <p>Location matching is optional and can fall back to matching anywhere. Read the <Link to="/privacy">Privacy policy</Link>.</p>
+          </div>
+          <div className="modal-actions">
+            <Button variant="secondary" onClick={() => setLocationConsentOpen(false)}>Cancel</Button>
+            <Button onClick={acceptLocationConsent}>I understand</Button>
           </div>
         </Modal>
       )}
 
       {settingsOpen && (
-        <Modal title="Device settings" onClose={() => setSettingsOpen(false)}>
+        <Modal title="Device and location settings" onClose={() => setSettingsOpen(false)}>
           <div className="settings-grid">
             <label>
               Camera
@@ -843,10 +1031,50 @@ export function ChatPage() {
             ) : (
               <p className="form-help">This browser does not support speaker selection; audio uses the system default.</p>
             )}
+            <section className="location-settings" aria-label="Location matchmaking settings">
+              <h3>Optional location matching</h3>
+              <p className="form-help">
+                Your country is selected manually. Location matching is off by default.
+                Update these choices before starting a search; clear location works immediately.
+                Location changes apply without saving; the save button applies to camera and audio devices.
+              </p>
+              <Button
+                variant="secondary"
+                aria-pressed={nearbyEnabled}
+                onClick={toggleNearby}
+                disabled={phase === 'searching' || phase === 'connecting' || phase === 'connected' || phase === 'reconnecting'}
+              >
+                <MapPin size={17} aria-hidden="true" /> Match with people near me: {nearbyEnabled ? 'On' : 'Off'}
+              </Button>
+              <label>
+                Your country for nearby matching
+                <select
+                  value={selectedCountry}
+                  disabled={!ageConfirmed || phase === 'searching' || phase === 'connecting' || phase === 'connected' || phase === 'reconnecting'}
+                  onChange={(event) => setSelectedCountry(event.target.value)}
+                >
+                  <option value="">Choose a country</option>
+                  {countryOptions.map(({ code, name }) => (
+                    <option value={code} key={code}>{name}</option>
+                  ))}
+                </select>
+              </label>
+              <Button
+                variant="secondary"
+                aria-pressed={showCountry}
+                onClick={toggleShowCountry}
+                disabled={!selectedCountry || phase === 'searching' || phase === 'connecting' || phase === 'connected' || phase === 'reconnecting'}
+              >
+                {showCountry ? 'Stop sharing my country' : 'Show my country to people I match with'}
+              </Button>
+              <span className="form-help">Your country is shown only when both people opt in.</span>
+              <Button variant="ghost" onClick={clearLocation}>Clear my location</Button>
+              {!ageConfirmed && <span className="form-help">Confirm that you are 18 or older before enabling location options.</span>}
+            </section>
           </div>
           <div className="settings-actions">
             <Button variant="secondary" onClick={() => setSettingsOpen(false)}>Cancel</Button>
-            <Button loading={media.busy} onClick={() => { void saveSettings() }}>Save settings</Button>
+            <Button loading={media.busy} onClick={() => { void saveSettings() }}>Save device settings</Button>
           </div>
         </Modal>
       )}

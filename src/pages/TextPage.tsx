@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { Footer } from '../components/Footer'
 import { Header } from '../components/Header'
 
@@ -32,8 +33,39 @@ export function TextPage({ kind }: TextPageProps) {
               <h2>Text chat and connection data</h2>
               <p>
                 Text chat is relayed through the signaling service and is not
-                persisted by the application. The local development server keeps
-                anonymous connection identifiers and queue state in memory.
+                persisted by the application. The signaling service keeps
+                anonymous connection identifiers and queue state in memory. It
+                may process a client IP address temporarily
+                in memory for connection limits and abuse prevention, but does
+                not write raw IP addresses to logs or reports and does not use
+                them for location lookup.
+              </p>
+            </section>
+            <section>
+              <h2>Optional country matching</h2>
+              <p>
+                Nearby matching is off by default. If you choose it, you select
+                a country yourself; Tomingle does not use your IP address for
+                location lookup, request precise device location, or collect
+                coordinates. The selected country code is held in server memory
+                for matchmaking and the current conversation only. It is not
+                written to application logs, reports, or a database.
+              </p>
+              <p>
+                The country is sent to the person you match with only when both
+                people enable country sharing. No distance or exact location is
+                shown. Country selection may be inaccurate, and nearby matching
+                can fall back to matching anywhere after a short wait. Clear
+                your country or turn off either option in chat settings.
+              </p>
+            </section>
+            <section>
+              <h2>Online count</h2>
+              <p>
+                The online indicator counts open signaling connections, which
+                usually represent browser tabs rather than unique people. It
+                reports aggregate online, waiting, and active-call counts and
+                does not identify individual users.
               </p>
             </section>
             <section>
@@ -41,16 +73,16 @@ export function TextPage({ kind }: TextPageProps) {
               <p>
                 Reports include the selected reason, optional note, timestamp,
                 and anonymous participant identifiers. They are appended to a
-                server-side JSONL file; reports do not include video, audio, or
-                chat transcripts.
+                server-side JSONL file; reports do not include location, video,
+                audio, or chat transcripts.
               </p>
             </section>
             <section>
               <h2>Local development</h2>
               <p>
-                The current development server is intended for local testing.
-                Production hosting, retention, access controls, and user support
-                must be configured by the operator before public use.
+                Hosting, report retention, access controls, and user support
+                depend on how the operator deploys and configures the service.
+                Review those settings before using Tomingle publicly.
               </p>
             </section>
           </>
@@ -71,6 +103,17 @@ export function TextPage({ kind }: TextPageProps) {
                 skip a conversation, block the current participant, or leave at
                 any time. Video and audio use peer-to-peer WebRTC; STUN may
                 reveal network address information to the other participant.
+              </p>
+            </section>
+            <section>
+              <h2>Optional location choices</h2>
+              <p>
+                Nearby matching is off by default and uses only the country you
+                select manually. No IP-based location lookup or precise device
+                coordinates are used. You may opt in to show your country, and
+                it is shared only when both conversation participants opt in.
+                You can turn these choices off or clear your country in chat
+                settings. See the <Link to="/privacy">Privacy policy</Link> for details.
               </p>
             </section>
             <section>
