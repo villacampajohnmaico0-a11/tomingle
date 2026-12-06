@@ -32,7 +32,7 @@ export function CountrySelector({ value, options, disabled = false, onChange }: 
         || code.toLocaleLowerCase().includes(normalizedQuery)
       ))
       : options
-    return filtered.slice(0, normalizedQuery ? 20 : 12)
+    return filtered
   }, [options, query])
   const activeOption = matches[activeIndex]
 
