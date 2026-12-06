@@ -84,6 +84,15 @@ only behind a proxy that overwrites forwarded-address headers. Optional
 `VITE_TURN_URL`, `VITE_TURN_USERNAME`, and `VITE_TURN_CREDENTIAL` configure a
 TURN service; do not commit real credentials.
 
+## Vercel deployment check
+
+The deployed root page loaded, but the live `/chat` route returned Vercel
+`404 NOT_FOUND`, and a no-join WebSocket probe to the same-origin `/signal`
+returned 404. The source now includes a Vercel SPA rewrite and configurable
+`VITE_SIGNAL_URL`; these changes still need to be deployed. A separate
+persistent signaling service must be deployed and allowed to accept the
+production Vercel origin before matchmaking will work on the public site.
+
 ## Validation and limitations
 
 - `npm test` — passed; covers two-client pairing, signal/chat relay,

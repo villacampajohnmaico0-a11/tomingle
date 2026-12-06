@@ -5,6 +5,15 @@ export type SignalingStatus = 'offline' | 'connecting' | 'connected' | 'reconnec
 
 const maxReconnects = 5
 
+function getSignalUrl(): string {
+  const configuredUrl = import.meta.env.VITE_SIGNAL_URL?.trim()
+  if (configuredUrl) return configuredUrl
+  if (import.meta.env.PROD) return ''
+
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${protocol}//${window.location.host}/signal`
+}
+
 function isServerMessage(value: unknown): value is ServerMessage {
   if (!value || typeof value !== 'object' || !('type' in value)) return false
   const message = value as Record<string, unknown>
@@ -52,8 +61,35 @@ export function useSignaling(
     if (current?.readyState === WebSocket.OPEN || current?.readyState === WebSocket.CONNECTING) return
 
     updateStatus(isReconnect ? 'reconnecting' : 'connecting')
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const socket = new WebSocket(`${protocol}//${window.location.host}/signal`)
+    const signalUrl = getSignalUrl()
+    if (!signalUrl) {
+      updateStatus('error')
+      handlerRef.current({
+        type: 'error',
+        message: 'Video signaling is not configured. Set VITE_SIGNAL_URL in Vercel to your WebSocket service URL.',
+      })
+      return
+    }
+
+    let endpoint: URL
+    try {
+      endpoint = new URL(signalUrl)
+      if (endpoint.protocol !== 'ws:' && endpoint.protocol !== 'wss:') throw new Error('Unsupported protocol')
+      if (window.location.protocol === 'https:' && endpoint.protocol !== 'wss:') throw new Error('Secure pages require WSS')
+    } catch {
+      updateStatus('error')
+      handlerRef.current({ type: 'error', message: 'VITE_SIGNAL_URL must be an absolute WebSocket URL (wss:// in production).' })
+      return
+    }
+
+    let socket: WebSocket
+    try {
+      socket = new WebSocket(endpoint)
+    } catch {
+      updateStatus('error')
+      handlerRef.current({ type: 'error', message: 'The configured WebSocket URL could not be opened.' })
+      return
+    }
     socketRef.current = socket
 
     socket.onopen = () => {

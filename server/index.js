@@ -111,7 +111,7 @@ function normalizeMessage(parsed) {
 }
 
 export function createSignalServer(options = {}) {
-  const port = validPort(options.port ?? Number(process.env.SIGNAL_PORT || 3001))
+  const port = validPort(options.port ?? Number(process.env.SIGNAL_PORT || process.env.PORT || 3001))
   const host = options.host ?? process.env.SIGNAL_HOST ?? '0.0.0.0'
   const proxySetting = options.trustProxy ?? process.env.TRUST_PROXY ?? 'false'
   if (typeof proxySetting !== 'boolean' && proxySetting !== 'true' && proxySetting !== 'false') {
