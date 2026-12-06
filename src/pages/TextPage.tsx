@@ -56,7 +56,7 @@ export function TextPage({ kind }: TextPageProps) {
                 people enable country sharing. No distance or exact location is
                 shown. Country selection may be inaccurate, and nearby matching
                 can fall back to matching anywhere after a short wait. Clear
-                your country or turn off either option in chat settings.
+                your country                 or turn off either option from chat preferences before searching.
               </p>
             </section>
             <section>
@@ -112,8 +112,8 @@ export function TextPage({ kind }: TextPageProps) {
                 select manually. No IP-based location lookup or precise device
                 coordinates are used. You may opt in to show your country, and
                 it is shared only when both conversation participants opt in.
-                You can turn these choices off or clear your country in chat
-                settings. See the <Link to="/privacy">Privacy policy</Link> for details.
+                You can turn these choices off or clear your country from chat
+                preferences before searching. See the <Link to="/privacy">Privacy policy</Link> for details.
               </p>
             </section>
             <section>

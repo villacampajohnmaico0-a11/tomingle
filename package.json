@@ -13,6 +13,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "flag-icons": "^7.6.0",
     "framer-motion": "^15.0.1",
     "lucide-react": "^1.88.0",
     "react": "^19.3.1",

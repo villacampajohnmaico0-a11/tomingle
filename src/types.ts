@@ -36,7 +36,6 @@ export type ClientMessage =
   | { type: 'leave' }
   | { type: 'signal'; signal: SignalPayload }
   | { type: 'chat'; text: string; id?: string }
-  | { type: 'media-state'; camera: boolean; mic: boolean }
   | { type: 'report'; reason: ReportReason; note?: string }
   | { type: 'block' }
 

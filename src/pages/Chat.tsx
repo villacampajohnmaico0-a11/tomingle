@@ -1,17 +1,14 @@
 import {
   AlertCircle,
-  Camera,
-  CameraOff,
   CheckCircle,
   Flag,
+  Globe2,
   Maximize,
-  MapPin,
   MessageCircle,
-  Mic,
-  MicOff,
   PhoneOff,
   Send,
   Settings,
+  SlidersHorizontal,
   SkipForward,
   Users,
   Video,
@@ -22,6 +19,8 @@ import { Link, useNavigate } from 'react-router-dom'
 import countryCodes from '../../shared/country-codes.json'
 import { Button } from '../components/Button'
 import { ConnectionStatus, type ConnectionState } from '../components/ConnectionStatus'
+import { CountryFlag } from '../components/CountryFlag'
+import { CountrySelector } from '../components/CountrySelector'
 import { Logo } from '../components/Logo'
 import { Modal } from '../components/Modal'
 import { OnlineIndicator } from '../components/OnlineIndicator'
@@ -42,12 +41,6 @@ const mobileLayoutQuery = '(max-width: 48rem), (orientation: landscape) and (max
 
 function createMessageId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
-}
-
-function getCountryFlag(country: string) {
-  return Array.from(country.toUpperCase(), (character) => (
-    String.fromCodePoint(character.charCodeAt(0) + 127397)
-  )).join('')
 }
 
 function readAgeConfirmation() {
@@ -80,8 +73,6 @@ export function ChatPage() {
   const stageRef = useRef<HTMLElement>(null)
   const panelTouchStart = useRef<number | null>(null)
   const peerApiRef = useRef<ReturnType<typeof usePeerConnection> | null>(null)
-  const signalingApiRef = useRef<ReturnType<typeof useSignaling> | null>(null)
-  const localMediaStateRef = useRef({ camera: true, mic: true })
   const phaseRef = useRef<ConnectionState>('idle')
   const [phase, setPhase] = useState<ConnectionState>('idle')
   const [banner, setBanner] = useState<{ tone: 'error' | 'success' | 'warning'; text: string } | null>(null)
@@ -94,6 +85,7 @@ export function ChatPage() {
   const [playbackNeedsGesture, setPlaybackNeedsGesture] = useState(false)
   const [isMobile, setIsMobile] = useState(() => window.matchMedia(mobileLayoutQuery).matches)
   const [waitingHint, setWaitingHint] = useState(false)
+  const [preferencesOpen, setPreferencesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [reportOpen, setReportOpen] = useState(false)
   const [reportReason, setReportReason] = useState<ReportReason | ''>('')
@@ -115,21 +107,23 @@ export function ChatPage() {
 
   const media = useMedia()
   const onlineCount = usePresence()
+  const supportedCountryCodes = useMemo(() => new Set(countryCodes), [])
   const countryNames = useMemo(
     () => new Intl.DisplayNames([navigator.language], { type: 'region' }),
     [],
   )
   const { stream, speakerId, supportsSpeakerSelection, setSpeakerOutput } = media
-  const getCountryName = (country: string) => countryNames.of(country) ?? country
-  const countryOptions = useMemo(
-    () => {
-      const displayNames = new Intl.DisplayNames([navigator.language], { type: 'region' })
-      return countryCodes
-        .map((country) => ({ code: country, name: displayNames.of(country) ?? country }))
-        .sort((first, second) => first.name.localeCompare(second.name, navigator.language))
-    },
-    [],
+  const getCountryName = (country: string) => (
+    supportedCountryCodes.has(country) ? countryNames.of(country) ?? '' : ''
   )
+  const countryOptions = useMemo(
+    () => countryCodes
+      .map((code) => ({ code, name: countryNames.of(code) ?? '' }))
+      .filter((country) => country.name !== '')
+      .sort((first, second) => first.name.localeCompare(second.name, navigator.language)),
+    [countryNames],
+  )
+  const peerCountryName = getCountryName(peerCountry)
   const matchPreferences = (): MatchPreferences => ({
     nearby: nearbyEnabled,
     ...(selectedCountry ? { country: selectedCountry } : {}),
@@ -155,9 +149,6 @@ export function ChatPage() {
       setWaitingHint(false)
       setRemoteHasVideoFrame(false)
       setRemoteVideoTimedOut(false)
-      if (!signalingApiRef.current?.sendMediaState(localMediaStateRef.current.camera, localMediaStateRef.current.mic)) {
-        setBanner({ tone: 'warning', text: 'Camera and microphone status could not be shared yet; it will be sent when you reconnect.' })
-      }
       setPhaseState('connecting')
       void peerApiRef.current?.connect(message.initiator)
     } else if (message.type === 'signal') {
@@ -179,7 +170,8 @@ export function ChatPage() {
     } else if (message.type === 'match-scope') {
       setMatchScope(message.scope)
     } else if (message.type === 'peer-location') {
-      setPeerCountry(message.country)
+      const country = message.country.toUpperCase()
+      setPeerCountry(supportedCountryCodes.has(country) ? country : '')
     } else if (message.type === 'peer-location-clear') {
       setPeerCountry('')
     } else if (message.type === 'peer-left') {
@@ -207,15 +199,13 @@ export function ChatPage() {
       }
       if (!message.requestId && peerApiRef.current?.status !== 'connected') setPhaseState('error')
     }
-  }, [chatOpen, isMobile, setPhaseState])
+  }, [chatOpen, isMobile, setPhaseState, supportedCountryCodes])
 
   const signaling = useSignaling(onServerMessage, onSignalingStatus)
   const peer = usePeerConnection(stream, signaling.sendSignal)
   useLayoutEffect(() => {
     peerApiRef.current = peer
-    signalingApiRef.current = signaling
-    localMediaStateRef.current = { camera: media.cameraEnabled, mic: media.microphoneEnabled }
-  }, [media.cameraEnabled, media.microphoneEnabled, peer, signaling])
+  }, [peer])
 
   const attachLocalVideo = useCallback((video: HTMLVideoElement | null) => {
     localVideoRef.current = video
@@ -320,6 +310,7 @@ export function ChatPage() {
       setBanner({ tone: 'warning', text: 'Choose your country below before searching nearby.' })
       return
     }
+    setPreferencesOpen(false)
     setBanner(null)
     setMessages([])
     setDraft('')
@@ -371,6 +362,7 @@ export function ChatPage() {
       else setShowCountry(true)
       return
     }
+    setPreferencesOpen(false)
     setLocationConsentOpen(true)
   }
 
@@ -380,6 +372,7 @@ export function ChatPage() {
       return
     }
     if (!ageConfirmed) {
+      setPreferencesOpen(false)
       setAgeGatePurpose('nearby')
       setAgeGateOpen(true)
       return
@@ -393,6 +386,7 @@ export function ChatPage() {
       return
     }
     if (!ageConfirmed) {
+      setPreferencesOpen(false)
       setAgeGatePurpose('show-country')
       setAgeGateOpen(true)
       return
@@ -470,23 +464,6 @@ export function ChatPage() {
       return
     }
     setDraft('')
-  }
-
-  const publishMediaState = (camera: boolean, mic: boolean) => {
-    if (peer.status === 'idle' || signaling.status !== 'connected') return
-    if (!signaling.sendMediaState(camera, mic)) {
-      setBanner({ tone: 'warning', text: 'Camera or microphone status could not be shared with the other person.' })
-    }
-  }
-
-  const toggleCamera = () => {
-    const camera = media.toggleCamera()
-    publishMediaState(camera, media.microphoneEnabled)
-  }
-
-  const toggleMicrophone = () => {
-    const mic = media.toggleMicrophone()
-    publishMediaState(media.cameraEnabled, mic)
   }
 
   const submitReport = (event: FormEvent<HTMLFormElement>) => {
@@ -637,11 +614,12 @@ export function ChatPage() {
           <Button
             variant="secondary"
             size="sm"
+            className="report-button"
             aria-label="Report this participant"
             onClick={() => setReportOpen(true)}
             disabled={phase !== 'connected'}
           >
-            <Flag size={18} aria-hidden="true" /> Report
+            <Flag size={18} aria-hidden="true" /><span>Report</span>
           </Button>
         </div>
       </header>
@@ -668,28 +646,57 @@ export function ChatPage() {
               onLoadedData={handleRemoteVideoFrame}
               onPlaying={handleRemoteVideoFrame}
             />
-            {connectionState === 'connected' && (matchScope || peerCountry) && (
+            {connectionState === 'connected' && (
               <div className="match-info">
+                {peerCountryName ? (
+                  <span
+                    className="peer-location-badge"
+                    role="status"
+                    aria-label={`Your chat partner's shared country: ${peerCountryName}`}
+                  >
+                    <CountryFlag code={peerCountry} name={peerCountryName} />
+                    <span>{peerCountryName}</span>
+                  </span>
+                ) : (
+                  <span className="peer-location-badge" role="status">
+                    <Globe2 size={16} aria-hidden="true" />
+                    <span>Location hidden</span>
+                  </span>
+                )}
                 {matchScope && (
                   <span className="match-scope-badge" role="status">
                     Matched {matchScope === 'anywhere' ? 'anywhere' : `in your ${matchScope}`}
                   </span>
                 )}
-                {peerCountry && (
-                  <span
-                    className="peer-location-badge"
-                    role="status"
-                    aria-label={`Your chat partner's shared country: ${getCountryName(peerCountry)}`}
-                  >
-                    <span className="country-flag" aria-hidden="true">{getCountryFlag(peerCountry)}</span>
-                    {getCountryName(peerCountry)}
-                  </span>
-                )}
               </div>
             )}
             {connectionState !== 'connected' && (
-              <div className="match-state">
-                {connectionState === 'searching' || connectionState === 'connecting' || connectionState === 'reconnecting' ? (
+              <div className={`match-state${connectionState === 'idle' ? ' match-state--presearch' : ''}`}>
+                {connectionState === 'idle' ? (
+                  <div className="presearch-state">
+                    <div className="empty-state-icon"><Video size={28} aria-hidden="true" /></div>
+                    <h2>Ready when you are</h2>
+                    <p>Your camera and microphone start only when you search.</p>
+                    <div className="presearch-actions">
+                      <Button
+                        className="preferences-trigger"
+                        variant="secondary"
+                        onClick={() => setPreferencesOpen(true)}
+                      >
+                        <SlidersHorizontal size={18} aria-hidden="true" />
+                        <span>Preferences</span>
+                        <small>
+                          {nearbyEnabled ? 'Nearby' : 'Anyone'}
+                          {' · '}
+                          {showCountry && selectedCountry ? getCountryName(selectedCountry) || 'Country shared' : 'country hidden'}
+                        </small>
+                      </Button>
+                      <Button size="lg" loading={media.busy} onClick={startSearch}>
+                        <UsersIcon /> Find a stranger
+                      </Button>
+                    </div>
+                  </div>
+                ) : connectionState === 'searching' || connectionState === 'connecting' || connectionState === 'reconnecting' ? (
                   <>
                     <div className="radar" aria-hidden="true"><UsersIcon /></div>
                     <h2>{connectionState === 'searching' ? 'Searching for a person' : connectionState === 'reconnecting' ? 'Reconnecting' : 'Establishing your connection'}</h2>
@@ -702,11 +709,20 @@ export function ChatPage() {
                       <p className="waiting-hint">No match has joined yet. You can keep waiting or try again later.</p>
                     )}
                   </>
+                ) : connectionState === 'requesting' ? (
+                  <>
+                    <div className="empty-state-icon"><Video size={28} aria-hidden="true" /></div>
+                    <h2>Getting your camera ready</h2>
+                    <p>Please allow camera and microphone access to continue.</p>
+                  </>
                 ) : (
                   <>
                     <div className="empty-state-icon"><Video size={28} aria-hidden="true" /></div>
-                    <h2>{connectionState === 'error' ? 'Connection unavailable' : 'Ready when you are'}</h2>
-                    <p>{media.error || 'Start a search to meet another person. Your camera and microphone are only requested when you choose to join.'}</p>
+                    <h2>Connection unavailable</h2>
+                    <p>{media.error || 'The connection could not be started. You can try again.'}</p>
+                    <Button variant="secondary" onClick={retrySearch}>
+                      <SkipForward size={18} aria-hidden="true" /> Retry connection
+                    </Button>
                   </>
                 )}
               </div>
@@ -737,44 +753,32 @@ export function ChatPage() {
           <div className="local-preview" aria-label="Your camera preview">
             <video
               className="local-feed"
-              data-camera-enabled={Boolean(stream && media.cameraEnabled)}
               ref={attachLocalVideo}
               autoPlay
               muted
               playsInline
               aria-label="Your video preview"
             />
-            {(!stream || !media.cameraEnabled) && (
-              <div className="camera-placeholder"><CameraOff size={22} aria-hidden="true" /><span>{stream ? 'Camera off' : 'Camera unavailable'}</span></div>
+            {!stream && (
+              <div className="camera-placeholder">
+                {media.unavailableReason ? (
+                  <>
+                    <span>Camera unavailable</span>
+                    <small>{media.unavailableReason === 'permission'
+                      ? 'Allow camera access in your browser settings.'
+                      : 'Connect a camera or choose another device.'}</small>
+                  </>
+                ) : (
+                  <span>Camera starts when you search</span>
+                )}
+              </div>
             )}
             <span className="local-label">You</span>
           </div>
 
-          <div className="chat-controls" aria-label="Call controls">
+          <div className="chat-controls" data-chat-open={chatOpen} aria-label="Call controls">
             <Button
-              className="control-button"
-              variant="icon"
-              data-active={!media.microphoneEnabled}
-              aria-label={media.microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
-              title={media.microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
-              onClick={toggleMicrophone}
-              disabled={!media.stream}
-            >
-              {media.microphoneEnabled ? <Mic size={20} /> : <MicOff size={20} />}
-            </Button>
-            <Button
-              className="control-button"
-              variant="icon"
-              data-active={!media.cameraEnabled}
-              aria-label={media.cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
-              title={media.cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
-              onClick={toggleCamera}
-              disabled={!media.stream}
-            >
-              {media.cameraEnabled ? <Camera size={20} /> : <CameraOff size={20} />}
-            </Button>
-            <Button
-              className={`mobile-chat-toggle${unread ? ' has-unread' : ''}`}
+              className={`control-button mobile-chat-toggle${unread ? ' has-unread' : ''}`}
               variant="icon"
               aria-label={unread ? `Open chat, ${unread} unread messages` : 'Open chat'}
               aria-expanded={chatOpen}
@@ -883,61 +887,96 @@ export function ChatPage() {
         </aside>
       </div>
 
-      {phase === 'idle' && (
-        <div className="search-start">
-          <section className="search-preferences" aria-label="Location preferences">
-            <h3>Location preferences</h3>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="nearby-toggle"
-              aria-pressed={nearbyEnabled}
-              onClick={toggleNearby}
-            >
-              <MapPin size={17} aria-hidden="true" />
-              Match with people near me: {nearbyEnabled ? 'On' : 'Off'}
-            </Button>
-            <p className="form-help">
-              {nearbyEnabled
-                ? selectedCountry
-                  ? `Using your selected country: ${getCountryName(selectedCountry)}.`
-                  : 'Choose a country below before searching nearby.'
-                : 'Optional; off by default, so you can match with anyone.'}
-            </p>
-            <label className="search-country-field">
-              Your country for nearby matching
-              <select value={selectedCountry} disabled={!ageConfirmed} onChange={(event) => setSelectedCountry(event.target.value)}>
-                <option value="">Choose a country</option>
-                {countryOptions.map(({ code, name }) => (
-                  <option value={code} key={code}>{getCountryFlag(code)} {name}</option>
-                ))}
-              </select>
-            </label>
-            <Button
-              variant="secondary"
-              size="sm"
-              aria-pressed={showCountry}
-              onClick={toggleShowCountry}
-              disabled={!selectedCountry}
-            >
-              {showCountry ? 'Stop sharing my country' : 'Show my country to people I match with'}
-            </Button>
-            <p className="form-help">Your country is shown only when both people opt in.</p>
-            {(selectedCountry || nearbyEnabled || showCountry) && (
-              <Button variant="ghost" size="sm" onClick={clearLocation}>Clear my location</Button>
-            )}
-          </section>
-          <Button size="lg" loading={media.busy} onClick={startSearch}>
-            <UsersIcon /> Find a stranger
-          </Button>
-        </div>
+      {isMobile && chatOpen && (
+        <button
+          type="button"
+          className="chat-sheet-backdrop"
+          aria-label="Close chat panel"
+          onClick={() => setChatOpen(false)}
+        />
       )}
-      {phase === 'error' && (
-        <div className="search-start">
-          <Button size="lg" onClick={retrySearch}>
-            <SkipForward size={20} aria-hidden="true" /> Retry connection
-          </Button>
-        </div>
+
+      {preferencesOpen && phase === 'idle' && (
+        <Modal title="Preferences" onClose={() => setPreferencesOpen(false)}>
+          <div className="location-preferences">
+            <div className="preference-setting">
+              <button
+                type="button"
+                className="preference-switch"
+                role="switch"
+                aria-checked={nearbyEnabled}
+                aria-labelledby="nearby-match-label"
+                aria-describedby="nearby-match-hint"
+                onClick={toggleNearby}
+              >
+                <span className="preference-switch-copy">
+                  <span className="preference-switch-title" id="nearby-match-label">Match with people near me</span>
+                  <span className="preference-switch-hint" id="nearby-match-hint">
+                    Optional; we’ll try your country first and can match anywhere.
+                  </span>
+                </span>
+                <span className="preference-switch-track" aria-hidden="true"><span /></span>
+                <span className="preference-switch-state">{nearbyEnabled ? 'On' : 'Off'}</span>
+              </button>
+            </div>
+
+            <label className="country-field">
+              Your country for matching and sharing
+              <CountrySelector
+                value={selectedCountry}
+                options={countryOptions}
+                disabled={!ageConfirmed}
+                onChange={setSelectedCountry}
+              />
+            </label>
+            {!ageConfirmed && (
+              <p className="form-help">Confirm you’re 18 or older before choosing a location option.</p>
+            )}
+
+            <div className="preference-setting">
+              <button
+                type="button"
+                className="preference-switch"
+                role="switch"
+                aria-checked={showCountry}
+                aria-labelledby="share-country-label"
+                aria-describedby="share-country-hint"
+                disabled={!selectedCountry || !ageConfirmed}
+                onClick={toggleShowCountry}
+              >
+                <span className="preference-switch-copy">
+                  <span className="preference-switch-title" id="share-country-label">
+                    {selectedCountry && getCountryName(selectedCountry) ? (
+                      <CountryFlag code={selectedCountry} name={getCountryName(selectedCountry)} />
+                    ) : (
+                      <Globe2 size={18} aria-hidden="true" />
+                    )}
+                    Show my country to people I match with
+                  </span>
+                  <span className="preference-switch-hint" id="share-country-hint">
+                    {selectedCountry
+                      ? 'Shown only when your match also chooses to share.'
+                      : 'Choose your country first.'}
+                  </span>
+                </span>
+                <span className="preference-switch-track" aria-hidden="true"><span /></span>
+                <span className="preference-switch-state">{showCountry ? 'On' : 'Off'}</span>
+              </button>
+            </div>
+
+            <p className="form-help location-privacy-note">
+              Location choices are optional and kept in memory only. See the <Link to="/privacy">Privacy policy</Link>.
+            </p>
+            {(selectedCountry || nearbyEnabled || showCountry) && (
+              <Button className="clear-location-button" variant="ghost" onClick={clearLocation}>
+                Clear my location
+              </Button>
+            )}
+          </div>
+          <div className="modal-actions">
+            <Button variant="secondary" onClick={() => setPreferencesOpen(false)}>Done</Button>
+          </div>
+        </Modal>
       )}
 
       {ageGateOpen && (

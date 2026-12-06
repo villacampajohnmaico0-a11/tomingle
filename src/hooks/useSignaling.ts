@@ -205,9 +205,6 @@ export function useSignaling(
   }, [send, updateStatus])
 
   const sendChat = useCallback((text: string, id: string) => send({ type: 'chat', text, id }), [send])
-  const sendMediaState = useCallback((camera: boolean, mic: boolean) => (
-    send({ type: 'media-state', camera, mic })
-  ), [send])
   const clearLocation = useCallback(() => {
     preferencesRef.current = { nearby: false, showLocation: false }
     return send({ type: 'clear-location' })
@@ -234,5 +231,5 @@ export function useSignaling(
     socket?.close(1000, 'Page closed')
   }, [])
 
-  return { status, join, next, leave, send, sendChat, sendMediaState, clearLocation, sendSignal, sendReport, blockAndSkip }
+  return { status, join, next, leave, send, sendChat, clearLocation, sendSignal, sendReport, blockAndSkip }
 }

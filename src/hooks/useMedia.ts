@@ -15,10 +15,9 @@ export function useMedia() {
   const [cameraId, setCameraId] = useState('')
   const [microphoneId, setMicrophoneId] = useState('')
   const [speakerId, setSpeakerId] = useState('')
-  const [cameraEnabled, setCameraEnabled] = useState(true)
-  const [microphoneEnabled, setMicrophoneEnabled] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [unavailableReason, setUnavailableReason] = useState<'permission' | 'device' | null>(null)
 
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((track) => track.stop())
@@ -38,14 +37,13 @@ export function useMedia() {
 
     setBusy(true)
     setError('')
+    setUnavailableReason(null)
     let nextStream: MediaStream | null = null
     try {
       nextStream = await navigator.mediaDevices.getUserMedia({
         video: selectedCamera ? { deviceId: { exact: selectedCamera } } : true,
         audio: selectedMicrophone ? { deviceId: { exact: selectedMicrophone } } : true,
       })
-      nextStream.getVideoTracks().forEach((track) => { track.enabled = cameraEnabled })
-      nextStream.getAudioTracks().forEach((track) => { track.enabled = microphoneEnabled })
       const available = await navigator.mediaDevices.enumerateDevices()
 
       const currentStream = streamRef.current
@@ -66,32 +64,30 @@ export function useMedia() {
         : cause instanceof Error
           ? cause.message
           : 'Unable to access the selected camera or microphone.'
+      if (cause instanceof DOMException && cause.name === 'NotAllowedError') {
+        setUnavailableReason('permission')
+      } else if (cause instanceof DOMException && cause.name === 'NotFoundError') {
+        if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+          try {
+            const available = await navigator.mediaDevices.enumerateDevices()
+            if (!available.some((device) => device.kind === 'videoinput')) setUnavailableReason('device')
+          } catch (enumerationError: unknown) {
+            console.error('Could not check for an available camera after media access failed.', enumerationError)
+          }
+        }
+      }
       setError(message)
       throw new Error(message, { cause })
     } finally {
       setBusy(false)
     }
-  }, [cameraEnabled, cameraId, microphoneEnabled, microphoneId])
+  }, [cameraId, microphoneId])
 
   const stopMedia = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop())
     streamRef.current = null
     setStream(null)
   }, [])
-
-  const toggleCamera = useCallback(() => {
-    const enabled = !cameraEnabled
-    streamRef.current?.getVideoTracks().forEach((track) => { track.enabled = enabled })
-    setCameraEnabled(enabled)
-    return enabled
-  }, [cameraEnabled])
-
-  const toggleMicrophone = useCallback(() => {
-    const enabled = !microphoneEnabled
-    streamRef.current?.getAudioTracks().forEach((track) => { track.enabled = enabled })
-    setMicrophoneEnabled(enabled)
-    return enabled
-  }, [microphoneEnabled])
 
   const setSpeakerOutput = useCallback(async (element: HTMLMediaElement | null, id: string) => {
     if (!element || !supportsSinkSelection(element)) {
@@ -110,18 +106,15 @@ export function useMedia() {
     cameraId,
     microphoneId,
     speakerId,
-    cameraEnabled,
-    microphoneEnabled,
     busy,
     error,
+    unavailableReason,
     supportsSpeakerSelection,
     setCameraId,
     setMicrophoneId,
     setSpeakerId,
     requestMedia,
     stopMedia,
-    toggleCamera,
-    toggleMicrophone,
     setSpeakerOutput,
   }
 }
