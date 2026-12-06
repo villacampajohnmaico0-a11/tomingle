@@ -140,6 +140,16 @@ TURN service (for example, coturn or a hosted TURN provider) using the
 `VITE_TURN_*` variables. Keep credentials private and prefer short-lived
 credentials from a backend in production.
 
+## WebRTC debug mode
+
+For a real-device call, append `?debug=1` to `/chat` on both devices and open
+each browser's developer console. `[Tomingle WebRTC]` entries report local
+tracks before offer/answer creation, received remote tracks, video attachment
+and playback results, ICE/peer states, selected candidate types, and inbound
+audio/video stats every two seconds. Increasing `bytesReceived` and
+`framesDecoded` indicates media is arriving; `relay` candidates indicate TURN
+is being used. Remove `?debug=1` to disable these diagnostic logs.
+
 ## Production checklist
 
 - Serve the app and signaling endpoint behind trusted HTTPS/WSS certificates.

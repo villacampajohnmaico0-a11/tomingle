@@ -48,6 +48,12 @@ function readAgeConfirmation() {
   }
 }
 
+function logWebRtc(event: string, details: Record<string, unknown>) {
+  if (new URLSearchParams(window.location.search).get('debug') === '1') {
+    console.info('[Tomingle WebRTC]', event, details)
+  }
+}
+
 export function ChatPage() {
   const navigate = useNavigate()
   const localVideoRef = useRef<HTMLVideoElement>(null)
@@ -62,6 +68,10 @@ export function ChatPage() {
   const [draft, setDraft] = useState('')
   const [chatOpen, setChatOpen] = useState(false)
   const [unread, setUnread] = useState(0)
+  const [remoteHasVideoFrame, setRemoteHasVideoFrame] = useState(false)
+  const [remoteVideoTimedOut, setRemoteVideoTimedOut] = useState(false)
+  const [remoteVideoPaused, setRemoteVideoPaused] = useState(false)
+  const [playbackNeedsGesture, setPlaybackNeedsGesture] = useState(false)
   const [isMobile, setIsMobile] = useState(() => window.matchMedia(mobileLayoutQuery).matches)
   const [waitingHint, setWaitingHint] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -92,6 +102,9 @@ export function ChatPage() {
       setBanner(null)
       setMessages([])
       setWaitingHint(false)
+      setRemoteHasVideoFrame(false)
+      setRemoteVideoTimedOut(false)
+      setRemoteVideoPaused(false)
       setPhaseState('connecting')
       void peerApiRef.current?.connect(message.initiator)
     } else if (message.type === 'signal') {
@@ -135,14 +148,91 @@ export function ChatPage() {
   }, [stream])
 
   useEffect(() => {
-    if (!remoteVideoRef.current) return
-    remoteVideoRef.current.srcObject = peer.remoteStream
-    if (peer.remoteStream && speakerId && supportsSpeakerSelection) {
-      void setSpeakerOutput(remoteVideoRef.current, speakerId).catch((error: unknown) => {
-        setBanner({ tone: 'error', text: error instanceof Error ? error.message : 'Could not change audio output.' })
+    const video = remoteVideoRef.current
+    if (!video) {
+      logWebRtc('remote video element is not mounted', {})
+      return
+    }
+
+    video.srcObject = peer.remoteStream
+    setRemoteHasVideoFrame(false)
+    setRemoteVideoTimedOut(false)
+    setPlaybackNeedsGesture(false)
+    logWebRtc('remote stream attached', {
+      elementExists: true,
+      tracks: peer.remoteStream?.getTracks().map((track) => ({
+        kind: track.kind,
+        readyState: track.readyState,
+        muted: track.muted,
+        enabled: track.enabled,
+      })) ?? [],
+      videoWidth: video.videoWidth,
+      videoHeight: video.videoHeight,
+      readyState: video.readyState,
+      paused: video.paused,
+    })
+
+    if (!peer.remoteStream) return
+
+    void video.play().then(() => {
+      logWebRtc('remote video play succeeded', {
+        videoWidth: video.videoWidth,
+        videoHeight: video.videoHeight,
+        readyState: video.readyState,
+        paused: video.paused,
+        muted: video.muted,
+      })
+      setPlaybackNeedsGesture(video.muted)
+    }).catch(async (error: unknown) => {
+      logWebRtc('remote video autoplay rejected; retrying muted', {
+        error: error instanceof Error ? error.message : String(error),
+      })
+      video.muted = true
+      try {
+        await video.play()
+        logWebRtc('muted remote video play succeeded', {
+          videoWidth: video.videoWidth,
+          videoHeight: video.videoHeight,
+          readyState: video.readyState,
+          paused: video.paused,
+          muted: video.muted,
+        })
+      } catch (mutedError: unknown) {
+        logWebRtc('muted remote video play rejected', {
+          error: mutedError instanceof Error ? mutedError.message : String(mutedError),
+        })
+      }
+      setPlaybackNeedsGesture(true)
+    })
+  }, [peer.remoteStream])
+
+  useEffect(() => {
+    const video = remoteVideoRef.current
+    if (!peer.remoteStream || !video || !speakerId || !supportsSpeakerSelection) return
+    void setSpeakerOutput(video, speakerId).catch((error: unknown) => {
+      setBanner({ tone: 'error', text: error instanceof Error ? error.message : 'Could not change audio output.' })
+    })
+  }, [peer.remoteStream, setSpeakerOutput, speakerId, supportsSpeakerSelection])
+
+  useEffect(() => {
+    const videoTracks = peer.remoteStream?.getVideoTracks() ?? []
+    const updatePausedState = () => {
+      setRemoteVideoPaused(videoTracks.some((track) => track.muted || track.readyState === 'ended'))
+    }
+    updatePausedState()
+    videoTracks.forEach((track) => {
+      track.addEventListener('mute', updatePausedState)
+      track.addEventListener('unmute', updatePausedState)
+      track.addEventListener('ended', updatePausedState)
+    })
+    return () => {
+      videoTracks.forEach((track) => {
+        track.removeEventListener('mute', updatePausedState)
+        track.removeEventListener('unmute', updatePausedState)
+        track.removeEventListener('ended', updatePausedState)
       })
     }
-  }, [peer.remoteStream, setSpeakerOutput, speakerId, supportsSpeakerSelection])
+  }, [peer.remoteStream])
 
   useEffect(() => {
     if (phase !== 'searching') return
@@ -316,6 +406,39 @@ export function ChatPage() {
     setChatOpen(true)
   }
 
+  const handleRemoteVideoFrame = () => {
+    const video = remoteVideoRef.current
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return
+    setRemoteHasVideoFrame(true)
+    setRemoteVideoTimedOut(false)
+    logWebRtc('remote video frame available', {
+      videoWidth: video.videoWidth,
+      videoHeight: video.videoHeight,
+      readyState: video.readyState,
+      paused: video.paused,
+    })
+  }
+
+  const enableRemotePlayback = () => {
+    const video = remoteVideoRef.current
+    if (!video) return
+    video.muted = false
+    void video.play().then(() => {
+      setPlaybackNeedsGesture(false)
+      logWebRtc('remote playback started from user gesture', {
+        videoWidth: video.videoWidth,
+        videoHeight: video.videoHeight,
+        readyState: video.readyState,
+        paused: video.paused,
+      })
+    }).catch((error: unknown) => {
+      setPlaybackNeedsGesture(true)
+      logWebRtc('user-gesture playback rejected', {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    })
+  }
+
   const connectionState: ConnectionState = signaling.status === 'reconnecting'
     ? 'reconnecting'
     : signaling.status === 'error' && peer.status !== 'connected'
@@ -327,6 +450,15 @@ export function ChatPage() {
           : peer.status === 'error'
             ? 'error'
           : phase
+
+  useEffect(() => {
+    if (connectionState !== 'connected' || remoteHasVideoFrame) return
+    const timer = window.setTimeout(() => {
+      setRemoteVideoTimedOut(true)
+      logWebRtc('no decoded remote video frame after five seconds', {})
+    }, 5000)
+    return () => window.clearTimeout(timer)
+  }, [connectionState, peer.remoteStream, remoteHasVideoFrame])
 
   return (
     <main className="chat-page">
@@ -358,9 +490,17 @@ export function ChatPage() {
             </div>
           )}
           <div className="remote-video">
-            {connectionState === 'connected' ? (
-              <video className="remote-feed" ref={remoteVideoRef} autoPlay playsInline aria-label="Remote participant video" />
-            ) : (
+            <video
+              className="remote-feed"
+              data-visible={connectionState === 'connected'}
+              ref={remoteVideoRef}
+              autoPlay
+              playsInline
+              aria-label="Remote participant video"
+              onLoadedData={handleRemoteVideoFrame}
+              onPlaying={handleRemoteVideoFrame}
+            />
+            {connectionState !== 'connected' && (
               <div className="match-state">
                 {connectionState === 'searching' || connectionState === 'connecting' || connectionState === 'reconnecting' ? (
                   <>
@@ -378,6 +518,30 @@ export function ChatPage() {
                     <p>{media.error || 'Start a search to meet another person. Your camera and microphone are only requested when you choose to join.'}</p>
                   </>
                 )}
+              </div>
+            )}
+            {connectionState === 'connected' && !remoteHasVideoFrame && (
+              <div className="remote-video-placeholder" role="status" aria-live="polite">
+                <div className="empty-state-icon"><UsersIcon /></div>
+                <h2>{remoteVideoTimedOut ? 'Waiting for video…' : 'Connecting to their video…'}</h2>
+                <p>{remoteVideoTimedOut
+                  ? 'The call connected, but no video frames have arrived yet.'
+                  : 'Waiting for the other person’s camera stream.'}</p>
+                {remoteVideoTimedOut && (
+                  <Button variant="secondary" onClick={retrySearch}>
+                    <SkipForward size={18} aria-hidden="true" /> Retry connection
+                  </Button>
+                )}
+              </div>
+            )}
+            {connectionState === 'connected' && remoteVideoPaused && (
+              <div className="remote-media-badge" role="status">Remote video paused</div>
+            )}
+            {connectionState === 'connected' && remoteHasVideoFrame && playbackNeedsGesture && (
+              <div className="remote-playback-overlay">
+                <Button variant="secondary" onClick={enableRemotePlayback}>
+                  <Video size={18} aria-hidden="true" /> Tap to play / unmute
+                </Button>
               </div>
             )}
           </div>
@@ -413,6 +577,18 @@ export function ChatPage() {
               disabled={!media.stream}
             >
               {media.cameraEnabled ? <Camera size={20} /> : <CameraOff size={20} />}
+            </Button>
+            <Button
+              className={`mobile-chat-toggle${unread ? ' has-unread' : ''}`}
+              variant="icon"
+              aria-label={unread ? `Open chat, ${unread} unread messages` : 'Open chat'}
+              aria-expanded={chatOpen}
+              title={unread ? `Open chat, ${unread} unread messages` : 'Open chat'}
+              data-unread={unread > 9 ? '9+' : unread}
+              onClick={openChat}
+            >
+              <MessageCircle size={20} aria-hidden="true" />
+              {unread > 0 && <span className="unread-badge" aria-hidden="true">{unread > 9 ? '9+' : unread}</span>}
             </Button>
             <Button
               className="next-button"
@@ -506,18 +682,6 @@ export function ChatPage() {
           </form>
         </aside>
       </div>
-
-      <Button
-        className={`mobile-chat-toggle${unread ? ' has-unread' : ''}`}
-        variant="secondary"
-        aria-label={unread ? `Open chat, ${unread} unread messages` : 'Open chat'}
-        aria-expanded={chatOpen}
-        data-unread={unread > 9 ? '9+' : unread}
-        onClick={openChat}
-      >
-        <MessageCircle size={20} aria-hidden="true" /> Chat
-        {unread > 0 && <span className="unread-badge" aria-hidden="true">{unread > 9 ? '9+' : unread}</span>}
-      </Button>
 
       {phase === 'idle' && (
         <div className="search-start">

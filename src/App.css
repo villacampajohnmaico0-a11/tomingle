@@ -500,18 +500,73 @@ h4 {
   place-items: center;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  background: var(--surface);
+  background: var(--ink);
 }
 
 .remote-feed {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  background: var(--ink);
+}
+
+.remote-feed[data-visible="false"] {
+  visibility: hidden;
 }
 
 .match-state {
+  position: relative;
+  z-index: 1;
   width: min(100% - var(--space-8), 24rem);
   text-align: center;
+}
+
+.remote-video-placeholder,
+.remote-playback-overlay {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: var(--space-3);
+  background: color-mix(in srgb, var(--ink) 76%, transparent);
+  padding: var(--space-8);
+  text-align: center;
+}
+
+.remote-video-placeholder h2 {
+  margin: 0;
+  font-size: var(--text-24);
+}
+
+.remote-video-placeholder p {
+  max-width: 24rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-14);
+}
+
+.remote-playback-overlay {
+  background: color-mix(in srgb, var(--ink) 42%, transparent);
+}
+
+.remote-media-badge {
+  position: absolute;
+  z-index: 2;
+  top: var(--space-4);
+  left: var(--space-4);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--warning);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-14);
+  font-weight: var(--weight-semibold);
 }
 
 .match-state h2 {
@@ -632,14 +687,19 @@ h4 {
 }
 
 .unread-badge {
+  position: absolute;
+  top: -0.3rem;
+  right: -0.3rem;
   display: grid;
-  min-width: 1.25rem;
-  height: 1.25rem;
+  min-width: 1.35rem;
+  height: 1.35rem;
   place-items: center;
+  border: 2px solid var(--surface);
   border-radius: var(--radius-pill);
   background: var(--danger);
   color: var(--on-brand);
   font-size: var(--text-12);
+  line-height: 1;
 }
 
 .chat-panel {
@@ -927,9 +987,27 @@ h4 {
 }
 
 .control-button[data-active="true"] {
-  border-color: var(--brand);
-  background: var(--brand-soft);
-  color: var(--brand-dark);
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.chat-controls .control-button {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.chat-controls .control-button[data-active="true"] {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.chat-controls .end-control {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--surface);
 }
 
 .next-button {
@@ -937,7 +1015,7 @@ h4 {
 }
 
 .end-control {
-  color: var(--danger);
+  color: var(--surface);
 }
 
 .modal-backdrop {
@@ -1255,6 +1333,15 @@ h4 {
     padding-inline: var(--space-1);
   }
 
+  .chat-controls .mobile-chat-toggle {
+    position: relative;
+    top: auto;
+    right: auto;
+    left: auto;
+    display: inline-flex;
+    flex: 1 1 2.75rem;
+  }
+
   .next-button span {
     display: none;
   }
@@ -1307,11 +1394,7 @@ h4 {
   }
 
   .mobile-chat-toggle {
-    position: absolute;
-    z-index: var(--z-controls);
-    top: calc(4rem + env(safe-area-inset-top));
-    left: var(--space-4);
-    display: inline-flex;
+    position: static;
   }
 
   .chat-status-banner {
