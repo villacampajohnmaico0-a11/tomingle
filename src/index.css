@@ -1,0 +1,177 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Tomingle UI";
+  src: local("Inter");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  font-family: var(--font-body);
+  color: var(--ink);
+  background: var(--surface);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color-scheme: light;
+
+  --font-body: "Tomingle UI", Inter, "Segoe UI", system-ui, sans-serif;
+  --font-display: var(--font-body);
+
+  --text-12: 0.75rem;
+  --text-14: 0.875rem;
+  --text-16: 1rem;
+  --text-18: 1.125rem;
+  --text-20: 1.25rem;
+  --text-24: 1.5rem;
+  --text-32: 2rem;
+  --text-48: 3rem;
+  --text-64: 4rem;
+  --text-display: clamp(2.75rem, 7vw, 4rem);
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --weight-extrabold: 800;
+  --line-tight: 1.08;
+  --line-heading: 1.2;
+  --line-body: 1.6;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-12: 3rem;
+  --space-16: 4rem;
+
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.5rem;
+  --radius-pill: 999px;
+
+  --shadow-sm: 0 0.25rem 1rem color-mix(in srgb, var(--ink) 8%, transparent);
+  --shadow-md: 0 1rem 2.5rem color-mix(in srgb, var(--ink) 12%, transparent);
+  --shadow-lg: 0 2rem 5rem color-mix(in srgb, var(--ink) 18%, transparent);
+
+  --z-header: 10;
+  --z-controls: 20;
+  --z-sheet: 30;
+  --z-toast: 40;
+  --z-modal: 50;
+
+  --duration-fast: 120ms;
+  --duration-normal: 200ms;
+  --duration-slow: 320ms;
+
+  --ink: #17211d;
+  --muted: #52615a;
+  --surface: #f7f9f7;
+  --surface-2: #eef3ef;
+  --line: #d7e0d9;
+  --brand: #236b4c;
+  --brand-dark: #18543a;
+  --brand-soft: #e4f1e9;
+  --danger: #a52922;
+  --danger-soft: #fbe9e7;
+  --warning: #8a5700;
+  --warning-soft: #fff3d6;
+  --success: #176444;
+  --success-soft: #e3f3e9;
+  --focus-ring: #1673d1;
+  --on-brand: #ffffff;
+  --preview-skin: #bd8168;
+  --preview-hair: #4b352e;
+  --preview-clothing: #f4eee5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --ink: #f2f6f3;
+    --muted: #becbc2;
+    --surface: #111916;
+    --surface-2: #1b2620;
+    --line: #36463c;
+    --brand: #2d7d5b;
+    --brand-dark: #3c956d;
+    --brand-soft: #203d2f;
+    --danger: #ff938b;
+    --danger-soft: #472522;
+    --warning: #ffd273;
+    --warning-soft: #453719;
+    --success: #8bd5a8;
+    --success-soft: #1d3b2b;
+    --focus-ring: #78b7ff;
+    --on-brand: #ffffff;
+    --preview-skin: #bd8168;
+    --preview-hair: #4b352e;
+    --preview-clothing: #f4eee5;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  min-height: 100dvh;
+  margin: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: var(--text-16);
+  line-height: var(--line-body);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button,
+a,
+select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  color: inherit;
+}
+
+a {
+  color: inherit;
+}
+
+::selection {
+  color: var(--ink);
+  background: var(--brand-soft);
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

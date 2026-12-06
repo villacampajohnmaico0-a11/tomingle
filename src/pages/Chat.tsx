@@ -1,0 +1,635 @@
+import {
+  AlertCircle,
+  Camera,
+  CameraOff,
+  CheckCircle,
+  Flag,
+  Maximize,
+  MessageCircle,
+  Mic,
+  MicOff,
+  PhoneOff,
+  Send,
+  Settings,
+  SkipForward,
+  Users,
+  Video,
+  X,
+} from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type TouchEvent } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { Button } from '../components/Button'
+import { ConnectionStatus, type ConnectionState } from '../components/ConnectionStatus'
+import { Logo } from '../components/Logo'
+import { Modal } from '../components/Modal'
+import { useMedia } from '../hooks/useMedia'
+import { usePeerConnection } from '../hooks/usePeerConnection'
+import { useSignaling, type SignalingStatus } from '../hooks/useSignaling'
+import type { ChatMessage, ReportReason, ServerMessage } from '../types'
+
+const reportReasons: { value: ReportReason; label: string }[] = [
+  { value: 'inappropriate', label: 'Inappropriate behavior' },
+  { value: 'spam', label: 'Spam or scam' },
+  { value: 'underage', label: 'Underage user' },
+  { value: 'harassment', label: 'Harassment or threats' },
+  { value: 'other', label: 'Other concern' },
+]
+const mobileLayoutQuery = '(max-width: 48rem), (orientation: landscape) and (max-height: 32rem)'
+
+function createMessageId() {
+  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+}
+
+function readAgeConfirmation() {
+  try {
+    return window.localStorage.getItem('tomingle-adult-confirmed') === 'true'
+  } catch {
+    return false
+  }
+}
+
+export function ChatPage() {
+  const navigate = useNavigate()
+  const localVideoRef = useRef<HTMLVideoElement>(null)
+  const remoteVideoRef = useRef<HTMLVideoElement>(null)
+  const stageRef = useRef<HTMLElement>(null)
+  const panelTouchStart = useRef<number | null>(null)
+  const peerApiRef = useRef<ReturnType<typeof usePeerConnection> | null>(null)
+  const phaseRef = useRef<ConnectionState>('idle')
+  const [phase, setPhase] = useState<ConnectionState>('idle')
+  const [banner, setBanner] = useState<{ tone: 'error' | 'success' | 'warning'; text: string } | null>(null)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [draft, setDraft] = useState('')
+  const [chatOpen, setChatOpen] = useState(false)
+  const [unread, setUnread] = useState(0)
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia(mobileLayoutQuery).matches)
+  const [waitingHint, setWaitingHint] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [reportOpen, setReportOpen] = useState(false)
+  const [reportReason, setReportReason] = useState<ReportReason | ''>('')
+  const [reportNote, setReportNote] = useState('')
+  const [reportPending, setReportPending] = useState(false)
+  const [ageGateOpen, setAgeGateOpen] = useState(false)
+  const [ageConfirmed, setAgeConfirmed] = useState(readAgeConfirmation)
+  const [ageChecked, setAgeChecked] = useState(false)
+  const [reportBlockOpen, setReportBlockOpen] = useState(false)
+
+  const media = useMedia()
+  const { stream, speakerId, supportsSpeakerSelection, setSpeakerOutput } = media
+  const setPhaseState = useCallback((next: ConnectionState) => {
+    phaseRef.current = next
+    setPhase(next)
+  }, [])
+
+  const onSignalingStatus = useCallback((status: SignalingStatus) => {
+    if (status === 'reconnecting') setPhaseState('reconnecting')
+    if (status === 'error') setPhaseState('error')
+    if (status === 'connected' && phaseRef.current === 'reconnecting') setPhaseState('searching')
+  }, [setPhaseState])
+
+  const onServerMessage = useCallback((message: ServerMessage) => {
+    if (message.type === 'matched') {
+      setBanner(null)
+      setMessages([])
+      setWaitingHint(false)
+      setPhaseState('connecting')
+      void peerApiRef.current?.connect(message.initiator)
+    } else if (message.type === 'signal') {
+      void peerApiRef.current?.handleSignal(message.signal)
+    } else if (message.type === 'chat') {
+      const newMessage: ChatMessage = {
+        id: createMessageId(),
+        mine: false,
+        text: message.text,
+        timestamp: Date.now(),
+      }
+      setMessages((current) => [...current, newMessage])
+      if (isMobile && !chatOpen) setUnread((current) => current + 1)
+    } else if (message.type === 'peer-left') {
+      peerApiRef.current?.close()
+      setWaitingHint(false)
+      setPhaseState('idle')
+      setBanner({ tone: 'warning', text: 'The other person left. Find another person whenever you’re ready.' })
+    } else if (message.type === 'report-received') {
+      setReportPending(false)
+      setReportOpen(false)
+      setReportReason('')
+      setReportNote('')
+      setBanner({ tone: 'success', text: 'Your report was received. Thank you for helping keep the service safer.' })
+    } else if (message.type === 'error') {
+      setReportPending(false)
+      setWaitingHint(false)
+      setBanner({ tone: 'error', text: message.message })
+      if (phaseRef.current !== 'connected') setPhaseState('error')
+    }
+  }, [chatOpen, isMobile, setPhaseState])
+
+  const signaling = useSignaling(onServerMessage, onSignalingStatus)
+  const peer = usePeerConnection(stream, signaling.sendSignal)
+  useLayoutEffect(() => {
+    peerApiRef.current = peer
+  }, [peer])
+
+  useEffect(() => {
+    if (localVideoRef.current) localVideoRef.current.srcObject = stream
+  }, [stream])
+
+  useEffect(() => {
+    if (!remoteVideoRef.current) return
+    remoteVideoRef.current.srcObject = peer.remoteStream
+    if (peer.remoteStream && speakerId && supportsSpeakerSelection) {
+      void setSpeakerOutput(remoteVideoRef.current, speakerId).catch((error: unknown) => {
+        setBanner({ tone: 'error', text: error instanceof Error ? error.message : 'Could not change audio output.' })
+      })
+    }
+  }, [peer.remoteStream, setSpeakerOutput, speakerId, supportsSpeakerSelection])
+
+  useEffect(() => {
+    if (phase !== 'searching') return
+    const timer = window.setTimeout(() => setWaitingHint(true), 20_000)
+    return () => window.clearTimeout(timer)
+  }, [phase])
+
+  useEffect(() => {
+    const query = window.matchMedia(mobileLayoutQuery)
+    const update = () => setIsMobile(query.matches)
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+
+  const beginSearch = async () => {
+    setBanner(null)
+    setMessages([])
+    setDraft('')
+    setWaitingHint(false)
+    setPhaseState('requesting')
+    try {
+      await media.requestMedia()
+      setPhaseState('searching')
+      signaling.join()
+    } catch (error) {
+      setPhaseState('error')
+      setBanner({ tone: 'error', text: error instanceof Error ? error.message : 'Camera and microphone access failed.' })
+    }
+  }
+
+  const startSearch = () => {
+    if (phase !== 'idle' && phase !== 'error') return
+    if (!ageConfirmed) {
+      setAgeGateOpen(true)
+      return
+    }
+    void beginSearch()
+  }
+
+  const confirmAge = () => {
+    if (!ageChecked) {
+      setBanner({ tone: 'warning', text: 'Please confirm that you are 18 or older before continuing.' })
+      return
+    }
+    try {
+      window.localStorage.setItem('tomingle-adult-confirmed', 'true')
+    } catch {
+      setBanner({ tone: 'warning', text: 'Your confirmation will only be remembered for this visit.' })
+    }
+    setAgeConfirmed(true)
+    setAgeGateOpen(false)
+    void beginSearch()
+  }
+
+  const moveToNext = () => {
+    peer.close()
+    setMessages([])
+    setWaitingHint(false)
+    setBanner(null)
+    setPhaseState('searching')
+    signaling.next()
+  }
+
+  const retrySearch = () => {
+    if (!media.stream) {
+      void beginSearch()
+      return
+    }
+    peer.close()
+    setWaitingHint(false)
+    setBanner(null)
+    setPhaseState('searching')
+    signaling.next()
+  }
+
+  const endChat = () => {
+    signaling.leave()
+    peer.close()
+    media.stopMedia()
+    navigate('/')
+  }
+
+  const sendChat = () => {
+    const text = draft.trim()
+    if (!text || phase !== 'connected') return
+    if (!signaling.sendChat(text)) {
+      setBanner({ tone: 'error', text: 'The message could not be sent because the signaling service is disconnected.' })
+      return
+    }
+    setMessages((current) => [...current, { id: createMessageId(), mine: true, text, timestamp: Date.now() }])
+    setDraft('')
+  }
+
+  const submitReport = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!reportReason) {
+      setBanner({ tone: 'warning', text: 'Choose a report reason before sending.' })
+      return
+    }
+    if (!signaling.sendReport(reportReason, reportNote.trim())) {
+      setBanner({ tone: 'error', text: 'The report could not be sent. Check the signaling connection and try again.' })
+      return
+    }
+    setReportPending(true)
+  }
+
+  const blockAndSkip = () => {
+    if (!signaling.blockAndSkip()) {
+      setBanner({ tone: 'error', text: 'The block could not be sent because the signaling service is disconnected.' })
+      return
+    }
+    peer.close()
+    setMessages([])
+    setReportBlockOpen(false)
+    setReportOpen(false)
+    setPhaseState('searching')
+    setWaitingHint(false)
+    setBanner({ tone: 'success', text: 'Participant blocked for future matches. Searching for another person.' })
+  }
+
+  const saveSettings = async () => {
+    try {
+      await media.requestMedia(media.cameraId, media.microphoneId, peer.replaceLocalTracks)
+      setSettingsOpen(false)
+      setBanner({ tone: 'success', text: 'Camera and microphone settings updated.' })
+    } catch (error) {
+      setBanner({ tone: 'error', text: error instanceof Error ? error.message : 'Could not switch devices.' })
+    }
+  }
+
+  const selectSpeaker = async (id: string) => {
+    try {
+      await media.setSpeakerOutput(remoteVideoRef.current, id)
+    } catch (error) {
+      setBanner({ tone: 'error', text: error instanceof Error ? error.message : 'Could not change audio output.' })
+    }
+  }
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) await stageRef.current?.requestFullscreen()
+      else await document.exitFullscreen()
+    } catch {
+      setBanner({ tone: 'error', text: 'Fullscreen is unavailable in this browser.' })
+    }
+  }
+
+  const handlePanelTouchStart = (event: TouchEvent<HTMLButtonElement>) => {
+    panelTouchStart.current = event.touches[0]?.clientY ?? null
+  }
+
+  const handlePanelTouchEnd = (event: TouchEvent<HTMLButtonElement>) => {
+    const endY = event.changedTouches[0]?.clientY
+    if (panelTouchStart.current === null || endY === undefined) return
+    const delta = endY - panelTouchStart.current
+    if (delta > 36) setChatOpen(false)
+    else if (delta < -36) {
+      setUnread(0)
+      setChatOpen(true)
+    }
+    panelTouchStart.current = null
+  }
+
+  const toggleChat = () => {
+    setUnread(0)
+    setChatOpen((open) => !open)
+  }
+
+  const openChat = () => {
+    setUnread(0)
+    setChatOpen(true)
+  }
+
+  const connectionState: ConnectionState = signaling.status === 'reconnecting'
+    ? 'reconnecting'
+    : signaling.status === 'error' && peer.status !== 'connected'
+      ? 'error'
+      : peer.status === 'connected'
+        ? 'connected'
+        : peer.status === 'connecting'
+          ? 'connecting'
+          : peer.status === 'error'
+            ? 'error'
+          : phase
+
+  return (
+    <main className="chat-page">
+      <header className="chat-header">
+        <Logo compact />
+        <ConnectionStatus state={connectionState} />
+        <div className="chat-header-actions">
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-label="Report this participant"
+            onClick={() => setReportOpen(true)}
+            disabled={phase !== 'connected'}
+          >
+            <Flag size={18} aria-hidden="true" /> Report
+          </Button>
+        </div>
+      </header>
+
+      <div className="chat-layout">
+        <section className="video-stage" ref={stageRef} aria-label="Video conversation">
+          {banner && (
+            <div className="chat-status-banner">
+              <div className="status-banner" data-tone={banner.tone} role={banner.tone === 'error' ? 'alert' : 'status'} aria-live="polite">
+                {banner.tone === 'error' ? <AlertCircle size={20} aria-hidden="true" /> : <CheckCircle size={20} aria-hidden="true" />}
+                <span>{banner.text}</span>
+                <Button variant="icon" size="sm" aria-label="Dismiss message" onClick={() => setBanner(null)}><X size={18} /></Button>
+              </div>
+            </div>
+          )}
+          <div className="remote-video">
+            {connectionState === 'connected' ? (
+              <video className="remote-feed" ref={remoteVideoRef} autoPlay playsInline aria-label="Remote participant video" />
+            ) : (
+              <div className="match-state">
+                {connectionState === 'searching' || connectionState === 'connecting' || connectionState === 'reconnecting' ? (
+                  <>
+                    <div className="radar" aria-hidden="true"><UsersIcon /></div>
+                    <h2>{connectionState === 'searching' ? 'Searching for a person' : connectionState === 'reconnecting' ? 'Reconnecting' : 'Establishing your connection'}</h2>
+                    <p>{connectionState === 'searching' ? 'Waiting for another person to join…' : 'Please stay on this page while we connect.'}</p>
+                    {waitingHint && connectionState === 'searching' && (
+                      <p className="waiting-hint">No match has joined yet. You can keep waiting or try again later.</p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="empty-state-icon"><Video size={28} aria-hidden="true" /></div>
+                    <h2>{connectionState === 'error' ? 'Connection unavailable' : 'Ready when you are'}</h2>
+                    <p>{media.error || 'Start a search to meet another person. Your camera and microphone are only requested when you choose to join.'}</p>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="local-preview" aria-label="Your camera preview">
+            {stream && media.cameraEnabled ? (
+              <video ref={localVideoRef} autoPlay muted playsInline aria-label="Your video preview" />
+            ) : (
+              <div className="camera-placeholder"><CameraOff size={22} aria-hidden="true" /><span>Camera off</span></div>
+            )}
+            <span className="local-label">You</span>
+          </div>
+
+          <div className="chat-controls" aria-label="Call controls">
+            <Button
+              className="control-button"
+              variant="icon"
+              data-active={!media.microphoneEnabled}
+              aria-label={media.microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
+              title={media.microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
+              onClick={media.toggleMicrophone}
+              disabled={!media.stream}
+            >
+              {media.microphoneEnabled ? <Mic size={20} /> : <MicOff size={20} />}
+            </Button>
+            <Button
+              className="control-button"
+              variant="icon"
+              data-active={!media.cameraEnabled}
+              aria-label={media.cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+              title={media.cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+              onClick={media.toggleCamera}
+              disabled={!media.stream}
+            >
+              {media.cameraEnabled ? <Camera size={20} /> : <CameraOff size={20} />}
+            </Button>
+            <Button
+              className="next-button"
+              variant="primary"
+              onClick={moveToNext}
+              disabled={connectionState !== 'connected'}
+              title="Skip this person and search again"
+            >
+              <SkipForward size={20} aria-hidden="true" /><span>Next</span>
+            </Button>
+            <Button
+              className="control-button end-control"
+              variant="danger"
+              aria-label="End conversation"
+              title="End conversation"
+              onClick={endChat}
+            >
+              <PhoneOff size={20} />
+            </Button>
+            <Button
+              className="control-button"
+              variant="icon"
+              aria-label="Device settings"
+              title="Device settings"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <Settings size={20} />
+            </Button>
+            <Button
+              className="control-button fullscreen-control"
+              variant="icon"
+              aria-label="Toggle fullscreen"
+              title="Toggle fullscreen"
+              onClick={() => { void toggleFullscreen() }}
+            >
+              <Maximize size={20} />
+            </Button>
+          </div>
+        </section>
+
+        <aside
+          className="chat-panel"
+          data-open={chatOpen}
+          aria-label="Text chat"
+          aria-hidden={isMobile && !chatOpen}
+          inert={isMobile && !chatOpen}
+        >
+          <Button
+            className="sheet-handle"
+            variant="ghost"
+            aria-label={chatOpen ? 'Close chat panel' : 'Open chat panel'}
+            onTouchStart={handlePanelTouchStart}
+            onTouchEnd={handlePanelTouchEnd}
+            onClick={toggleChat}
+          >
+            <span className="visually-hidden">Swipe or tap to toggle chat</span>
+          </Button>
+          <div className="chat-panel-header">
+            <div>
+              <strong>Text chat</strong>
+              <small>{connectionState === 'connected' ? 'Messages in this conversation' : 'Available when connected'}</small>
+            </div>
+            <Button className="mobile-chat-close" variant="icon" aria-label="Close chat" onClick={() => setChatOpen(false)}>
+              <X size={20} />
+            </Button>
+          </div>
+          <div className="chat-message-list" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation messages">
+            {messages.length === 0 ? (
+              <div className="chat-empty"><MessageCircle size={24} aria-hidden="true" /><p>Messages will appear here after you connect.</p></div>
+            ) : messages.map((message) => (
+              <div className={`message${message.mine ? ' mine' : ''}`} key={message.id}>
+                <span>{message.text}</span>
+                <time dateTime={new Date(message.timestamp).toISOString()}>
+                  {new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(message.timestamp)}
+                </time>
+              </div>
+            ))}
+          </div>
+          <form className="message-compose" onSubmit={(event) => { event.preventDefault(); sendChat() }}>
+            <input
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder={connectionState === 'connected' ? 'Write a message…' : 'Chat unavailable'}
+              aria-label="Write a chat message"
+              maxLength={1000}
+              disabled={connectionState !== 'connected'}
+            />
+            <Button variant="primary" size="md" aria-label="Send message" disabled={connectionState !== 'connected' || !draft.trim()}>
+              <Send size={20} />
+            </Button>
+          </form>
+        </aside>
+      </div>
+
+      <Button
+        className={`mobile-chat-toggle${unread ? ' has-unread' : ''}`}
+        variant="secondary"
+        aria-label={unread ? `Open chat, ${unread} unread messages` : 'Open chat'}
+        aria-expanded={chatOpen}
+        data-unread={unread > 9 ? '9+' : unread}
+        onClick={openChat}
+      >
+        <MessageCircle size={20} aria-hidden="true" /> Chat
+        {unread > 0 && <span className="unread-badge" aria-hidden="true">{unread > 9 ? '9+' : unread}</span>}
+      </Button>
+
+      {phase === 'idle' && (
+        <div className="search-start">
+          <Button size="lg" loading={media.busy} onClick={startSearch}>
+            <UsersIcon /> Find a stranger
+          </Button>
+        </div>
+      )}
+      {phase === 'error' && (
+        <div className="search-start">
+          <Button size="lg" onClick={retrySearch}>
+            <SkipForward size={20} aria-hidden="true" /> Retry connection
+          </Button>
+        </div>
+      )}
+
+      {ageGateOpen && (
+        <Modal title="Before you connect" onClose={() => setAgeGateOpen(false)}>
+          <div className="age-notice">
+            <p>Tomingle is for adults 18 and older. You may meet strangers; do not share your address, financial details, or other sensitive information.</p>
+            <p>You can skip, block, report, or leave at any time. Read the <Link to="/terms">Terms of use</Link>.</p>
+          </div>
+          <label className="age-confirm">
+            <input type="checkbox" checked={ageChecked} onChange={(event) => setAgeChecked(event.target.checked)} />
+            <span>I confirm that I am 18 or older and agree to the Terms of use.</span>
+          </label>
+          <div className="modal-actions">
+            <Button variant="secondary" onClick={() => setAgeGateOpen(false)}>Cancel</Button>
+            <Button onClick={confirmAge}>Continue</Button>
+          </div>
+        </Modal>
+      )}
+
+      {settingsOpen && (
+        <Modal title="Device settings" onClose={() => setSettingsOpen(false)}>
+          <div className="settings-grid">
+            <label>
+              Camera
+              <select value={media.cameraId} onChange={(event) => media.setCameraId(event.target.value)}>
+                {media.devices.filter((device) => device.kind === 'videoinput').map((device, index) => (
+                  <option value={device.deviceId} key={device.deviceId}>{device.label || `Camera ${index + 1}`}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Microphone
+              <select value={media.microphoneId} onChange={(event) => media.setMicrophoneId(event.target.value)}>
+                {media.devices.filter((device) => device.kind === 'audioinput').map((device, index) => (
+                  <option value={device.deviceId} key={device.deviceId}>{device.label || `Microphone ${index + 1}`}</option>
+                ))}
+              </select>
+            </label>
+            {media.supportsSpeakerSelection ? (
+              <label>
+                Speaker output
+                <select value={media.speakerId} onChange={(event) => { void selectSpeaker(event.target.value) }} disabled={!peer.remoteStream}>
+                  {media.devices.filter((device) => device.kind === 'audiooutput').map((device, index) => (
+                    <option value={device.deviceId} key={device.deviceId}>{device.label || `Speaker ${index + 1}`}</option>
+                  ))}
+                </select>
+                <span className="form-help">Choose where remote call audio plays.</span>
+              </label>
+            ) : (
+              <p className="form-help">This browser does not support speaker selection; audio uses the system default.</p>
+            )}
+          </div>
+          <div className="settings-actions">
+            <Button variant="secondary" onClick={() => setSettingsOpen(false)}>Cancel</Button>
+            <Button loading={media.busy} onClick={() => { void saveSettings() }}>Save settings</Button>
+          </div>
+        </Modal>
+      )}
+
+      {reportOpen && (
+        <Modal title="Report participant" onClose={() => { if (!reportPending) setReportOpen(false) }}>
+          <form className="report-form" onSubmit={submitReport}>
+            <p className="modal-copy">Reports include your selected reason and optional note, but never include video or chat transcripts.</p>
+            <label>
+              Reason
+              <select
+                value={reportReason}
+                onChange={(event) => setReportReason(reportReasons.find((reason) => reason.value === event.target.value)?.value ?? '')}
+                required
+              >
+                <option value="">Select a reason</option>
+                {reportReasons.map((reason) => <option value={reason.value} key={reason.value}>{reason.label}</option>)}
+              </select>
+            </label>
+            <label>
+              Optional note
+              <textarea value={reportNote} onChange={(event) => setReportNote(event.target.value)} maxLength={300} rows={4} />
+              <span className="form-help">{reportNote.length}/300 characters</span>
+            </label>
+            <div className="settings-actions">
+              <Button variant="secondary" type="button" onClick={() => setReportBlockOpen((open) => !open)}>
+                {reportBlockOpen ? 'Hide block action' : 'Block and skip'}
+              </Button>
+              <Button variant="danger" type="submit" loading={reportPending}>Send report</Button>
+            </div>
+            {reportBlockOpen && (
+              <div className="status-banner" data-tone="warning">
+                <span>Block this participant from future matches and move on?</span>
+                <Button variant="danger" size="sm" type="button" onClick={blockAndSkip}>Block &amp; skip</Button>
+              </div>
+            )}
+          </form>
+        </Modal>
+      )}
+    </main>
+  )
+}
+
+function UsersIcon() {
+  return <Users size={20} aria-hidden="true" />
+}

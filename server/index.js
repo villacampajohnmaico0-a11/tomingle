@@ -1,0 +1,527 @@
+import { appendFile, mkdir } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { randomUUID } from 'node:crypto'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { WebSocket, WebSocketServer } from 'ws'
+
+const defaultOrigins = [
+  'https://localhost:5174',
+  'https://127.0.0.1:5174',
+  'https://192.168.1.11:5174',
+]
+const allowedReasons = new Set(['inappropriate', 'spam', 'underage', 'harassment', 'other'])
+const levels = { error: 0, warn: 1, info: 2, debug: 3 }
+
+function parseOrigins(value) {
+  return value.split(',').map((origin) => origin.trim()).filter(Boolean)
+}
+
+function positiveInteger(value, name) {
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${name} must be a positive integer.`)
+  return value
+}
+
+function validPort(value) {
+  if (!Number.isInteger(value) || value < 0 || value > 65_535) throw new RangeError('SIGNAL_PORT must be between 0 and 65535.')
+  return value
+}
+
+function hasOnlyKeys(value, keys) {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).every((key) => keys.includes(key))
+    && keys.every((key) => key in value)
+}
+
+function isOptionalObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function cleanText(value) {
+  return [...value]
+    .filter((character) => {
+      const code = character.charCodeAt(0)
+      return code >= 0x20 && (code < 0x7f || code > 0x9f)
+    })
+    .join('')
+    .trim()
+}
+
+function validateSignal(signal) {
+  if (!isOptionalObject(signal)) return false
+  const keys = Object.keys(signal)
+  if (keys.length !== 1) return false
+
+  if ('description' in signal) {
+    const { description } = signal
+    return hasOnlyKeys(description, ['type', 'sdp'])
+      && (description.type === 'offer' || description.type === 'answer')
+      && typeof description.sdp === 'string'
+      && description.sdp.length > 0
+      && description.sdp.length <= 24 * 1024
+  }
+
+  if ('candidate' in signal) {
+    const candidate = signal.candidate
+    if (!isOptionalObject(candidate)) return false
+    if (!Object.keys(candidate).every((key) => ['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment'].includes(key))) return false
+    if (typeof candidate.candidate !== 'string' || candidate.candidate.length > 8192) return false
+    if (candidate.sdpMid !== undefined && candidate.sdpMid !== null && typeof candidate.sdpMid !== 'string') return false
+    if (candidate.sdpMLineIndex !== undefined && candidate.sdpMLineIndex !== null && !Number.isInteger(candidate.sdpMLineIndex)) return false
+    return candidate.usernameFragment === undefined
+      || candidate.usernameFragment === null
+      || typeof candidate.usernameFragment === 'string'
+  }
+
+  return false
+}
+
+function normalizeMessage(parsed) {
+  if (!isOptionalObject(parsed) || typeof parsed.type !== 'string') return { error: 'Invalid message format.' }
+
+  if (parsed.type === 'join' || parsed.type === 'next' || parsed.type === 'leave' || parsed.type === 'block') {
+    return hasOnlyKeys(parsed, ['type']) ? { message: parsed } : { error: 'Unexpected fields in message.' }
+  }
+
+  if (parsed.type === 'signal') {
+    return hasOnlyKeys(parsed, ['type', 'signal']) && validateSignal(parsed.signal)
+      ? { message: parsed }
+      : { error: 'Invalid WebRTC signal.' }
+  }
+
+  if (parsed.type === 'chat') {
+    if (!hasOnlyKeys(parsed, ['type', 'text']) || typeof parsed.text !== 'string') return { error: 'Invalid chat message.' }
+    const text = cleanText(parsed.text)
+    if (!text || text.length > 1000) return { error: 'Chat messages must contain 1–1000 characters.' }
+    return { message: { type: 'chat', text } }
+  }
+
+  if (parsed.type === 'report') {
+    if (!isOptionalObject(parsed) || !Object.keys(parsed).every((key) => ['type', 'reason', 'note'].includes(key))) {
+      return { error: 'Invalid report.' }
+    }
+    if (typeof parsed.reason !== 'string' || !allowedReasons.has(parsed.reason)) return { error: 'Choose a valid report reason.' }
+    if (parsed.note !== undefined && typeof parsed.note !== 'string') return { error: 'Report note must be text.' }
+    const note = cleanText(parsed.note ?? '')
+    if (note.length > 300) return { error: 'Report notes are limited to 300 characters.' }
+    return { message: { type: 'report', reason: parsed.reason, note } }
+  }
+
+  return { error: 'Unsupported message type.' }
+}
+
+export function createSignalServer(options = {}) {
+  const port = validPort(options.port ?? Number(process.env.SIGNAL_PORT || 3001))
+  const host = options.host ?? process.env.SIGNAL_HOST ?? '0.0.0.0'
+  const proxySetting = options.trustProxy ?? process.env.TRUST_PROXY ?? 'false'
+  if (typeof proxySetting !== 'boolean' && proxySetting !== 'true' && proxySetting !== 'false') {
+    throw new TypeError('TRUST_PROXY must be true or false.')
+  }
+  const trustProxy = proxySetting === true || proxySetting === 'true'
+  const maxPerIp = positiveInteger(options.maxPerIp ?? Number(process.env.MAX_PER_IP || 5), 'MAX_PER_IP')
+  const maxQueue = positiveInteger(options.maxQueue ?? 1000, 'MAX_QUEUE')
+  const allowedOrigins = new Set(options.allowedOrigins ?? parseOrigins(process.env.ALLOWED_ORIGINS || defaultOrigins.join(',')))
+  const reportPath = options.reportPath ?? fileURLToPath(new URL('./data/reports.jsonl', import.meta.url))
+  const logLevel = options.logLevel ?? process.env.LOG_LEVEL ?? 'info'
+  if (!Object.hasOwn(levels, logLevel)) throw new TypeError('LOG_LEVEL must be error, warn, info, or debug.')
+  const reportThreshold = positiveInteger(options.reportThreshold ?? 3, 'REPORT_THRESHOLD')
+  const reportWindowMs = positiveInteger(options.reportWindowMs ?? 10 * 60 * 1000, 'REPORT_WINDOW_MS')
+  const banDurationMs = positiveInteger(options.banDurationMs ?? 10 * 60 * 1000, 'BAN_DURATION_MS')
+  const heartbeatMs = positiveInteger(options.heartbeatMs ?? 25_000, 'HEARTBEAT_MS')
+  const clients = new Set()
+  const waiting = []
+  const connectionsByIp = new Map()
+  const reportHistoryByIp = new Map()
+  const bannedIps = new Map()
+  const logThreshold = levels[logLevel] ?? levels.info
+
+  function log(level, event, details = {}) {
+    if ((levels[level] ?? levels.info) > logThreshold) return
+    const entry = { timestamp: new Date().toISOString(), level, event, ...details }
+    console.log(JSON.stringify(entry))
+  }
+
+  function send(socket, message) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
+  }
+
+  function rejectUpgrade(socket, status, reason) {
+    socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
+    socket.destroy()
+  }
+
+  function getClientIp(request) {
+    if (trustProxy) {
+      const forwarded = request.headers['x-forwarded-for']
+      if (typeof forwarded === 'string' && forwarded.trim()) return forwarded.split(',')[0].trim()
+    }
+    return request.socket.remoteAddress || 'unknown'
+  }
+
+  function removeFromQueue(socket) {
+    const index = waiting.indexOf(socket)
+    if (index !== -1) waiting.splice(index, 1)
+  }
+
+  function unpair(socket, { notifyPeer = true, rememberPair = false } = {}) {
+    const peer = socket.peer
+    socket.peer = undefined
+    if (!peer) return
+
+    peer.peer = undefined
+    if (rememberPair) {
+      socket.avoidPeerId = peer.id
+      peer.avoidPeerId = socket.id
+    }
+    if (notifyPeer) send(peer, { type: 'peer-left' })
+  }
+
+  function isCompatible(first, second) {
+    return first !== second
+      && first.readyState === WebSocket.OPEN
+      && second.readyState === WebSocket.OPEN
+      && first.avoidPeerId !== second.id
+      && second.avoidPeerId !== first.id
+      && !first.blockedPeerIds.has(second.id)
+      && !second.blockedPeerIds.has(first.id)
+  }
+
+  function nextPair() {
+    const queued = waiting.filter((socket) => socket.readyState === WebSocket.OPEN)
+    for (let firstIndex = queued.length - 1; firstIndex > 0; firstIndex -= 1) {
+      const randomIndex = Math.floor(Math.random() * (firstIndex + 1))
+      ;[queued[firstIndex], queued[randomIndex]] = [queued[randomIndex], queued[firstIndex]]
+    }
+    for (let firstIndex = 0; firstIndex < queued.length; firstIndex += 1) {
+      for (let secondIndex = firstIndex + 1; secondIndex < queued.length; secondIndex += 1) {
+        if (isCompatible(queued[firstIndex], queued[secondIndex])) return [queued[firstIndex], queued[secondIndex]]
+      }
+    }
+    return null
+  }
+
+  function matchWaiting() {
+    for (let index = waiting.length - 1; index >= 0; index -= 1) {
+      if (waiting[index].readyState !== WebSocket.OPEN) waiting.splice(index, 1)
+    }
+
+    let pair = nextPair()
+    while (pair) {
+      const [first, second] = pair
+      removeFromQueue(first)
+      removeFromQueue(second)
+      first.peer = second
+      second.peer = first
+      first.avoidPeerId = undefined
+      second.avoidPeerId = undefined
+      const firstInitiates = Math.random() < 0.5
+      send(first, { type: 'matched', initiator: firstInitiates })
+      send(second, { type: 'matched', initiator: !firstInitiates })
+      log('info', 'match', { first: first.id, second: second.id })
+      pair = nextPair()
+    }
+  }
+
+  function violation(socket, message) {
+    socket.violations += 1
+    send(socket, { type: 'error', message })
+    log('warn', 'protocol_violation', { clientId: socket.id, count: socket.violations, message })
+    if (socket.violations >= 3) socket.close(1008, 'Repeated invalid requests')
+  }
+
+  function withinLimit(socket, key, maxCount, intervalMs) {
+    const now = Date.now()
+    const previous = socket.rateLimits.get(key) ?? []
+    const recent = previous.filter((timestamp) => now - timestamp < intervalMs)
+    if (recent.length >= maxCount) {
+      socket.rateLimits.set(key, recent)
+      violation(socket, 'You are sending requests too quickly. Please wait and try again.')
+      return false
+    }
+    recent.push(now)
+    socket.rateLimits.set(key, recent)
+    return true
+  }
+
+  function join(socket) {
+    if (socket.peer || waiting.includes(socket) || socket.readyState !== WebSocket.OPEN) return
+    if (waiting.length >= maxQueue) {
+      send(socket, { type: 'error', message: 'The waiting queue is full. Please try again later.' })
+      return
+    }
+    waiting.push(socket)
+    matchWaiting()
+  }
+
+  function banIp(ip, now) {
+    bannedIps.set(ip, now + banDurationMs)
+    for (const socket of clients) {
+      if (socket.clientIp !== ip) continue
+      removeFromQueue(socket)
+      unpair(socket)
+      send(socket, { type: 'error', message: 'This network has been temporarily blocked after multiple reports.' })
+      socket.close(1008, 'Temporarily blocked')
+    }
+    log('warn', 'temporary_ip_ban', { durationMs: banDurationMs })
+  }
+
+  async function saveReport(socket, message) {
+    const target = socket.peer
+    if (!target) {
+      send(socket, { type: 'error', message: 'Reports are available during a conversation.' })
+      return
+    }
+    if (!withinLimit(socket, 'report', 3, 10 * 60 * 1000)) return
+
+    const record = {
+      timestamp: new Date().toISOString(),
+      reason: message.reason,
+      note: message.note || undefined,
+      reporterId: socket.id,
+      reportedId: target.id,
+    }
+    try {
+      await mkdir(dirname(reportPath), { recursive: true })
+      await appendFile(reportPath, `${JSON.stringify(record)}\n`, 'utf8')
+    } catch (error) {
+      log('error', 'report_write_failed', { clientId: socket.id, error: error instanceof Error ? error.message : 'unknown error' })
+      send(socket, { type: 'error', message: 'The report could not be saved. Please try again later.' })
+      return
+    }
+
+    log('info', 'report', { reporterId: socket.id, reportedId: target.id, reason: message.reason })
+    send(socket, { type: 'report-received' })
+
+    const now = Date.now()
+    const reports = (reportHistoryByIp.get(target.clientIp) ?? []).filter((timestamp) => now - timestamp < reportWindowMs)
+    reports.push(now)
+    reportHistoryByIp.set(target.clientIp, reports)
+    if (reports.length >= reportThreshold && target.clientIp !== socket.clientIp) banIp(target.clientIp, now)
+  }
+
+  async function handleMessage(socket, raw, isBinary) {
+    if (isBinary) {
+      violation(socket, 'Binary messages are not supported.')
+      return
+    }
+
+    let parsed
+    try {
+      parsed = JSON.parse(raw.toString())
+    } catch {
+      violation(socket, 'Message must be valid JSON.')
+      return
+    }
+    const normalized = normalizeMessage(parsed)
+    if (normalized.error) {
+      violation(socket, normalized.error)
+      return
+    }
+    const message = normalized.message
+
+    if (message.type === 'join' || message.type === 'next') {
+      if (!withinLimit(socket, 'join', 5, 10_000)) return
+      if (message.type === 'next') {
+        removeFromQueue(socket)
+        unpair(socket, { rememberPair: true })
+      }
+      join(socket)
+      return
+    }
+
+    if (message.type === 'leave') {
+      removeFromQueue(socket)
+      unpair(socket, { rememberPair: true })
+      log('info', 'leave', { clientId: socket.id })
+      return
+    }
+
+    if (message.type === 'block') {
+      if (socket.peer) socket.blockedPeerIds.add(socket.peer.id)
+      return
+    }
+
+    if (message.type === 'signal') {
+      if (!withinLimit(socket, 'signal', 30, 1000)) return
+      if (socket.peer) send(socket.peer, { type: 'signal', signal: message.signal })
+      return
+    }
+
+    if (message.type === 'chat') {
+      if (!withinLimit(socket, 'chat', 20, 10_000)) return
+      if (socket.peer) send(socket.peer, { type: 'chat', text: message.text })
+      return
+    }
+
+    if (message.type === 'report') await saveReport(socket, message)
+  }
+
+  const httpServer = createServer((request, response) => {
+    if (request.method === 'GET' && request.url === '/health') {
+      response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      response.end(JSON.stringify({
+        uptimeSeconds: Math.floor(process.uptime()),
+        connected: clients.size,
+        waiting: waiting.length,
+      }))
+      return
+    }
+    response.writeHead(404, { 'content-type': 'application/json; charset=utf-8' })
+    response.end(JSON.stringify({ error: 'Not found' }))
+  })
+
+  const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 })
+  httpServer.on('upgrade', (request, socket, head) => {
+    let pathname
+    try {
+      pathname = new URL(request.url ?? '/', 'http://localhost').pathname
+    } catch {
+      rejectUpgrade(socket, 400, 'Bad Request')
+      return
+    }
+    if (pathname !== '/signal') {
+      rejectUpgrade(socket, 404, 'Not Found')
+      return
+    }
+
+    const origin = request.headers.origin
+    if (typeof origin !== 'string' || !allowedOrigins.has(origin)) {
+      rejectUpgrade(socket, 403, 'Forbidden')
+      log('warn', 'origin_rejected', { origin: typeof origin === 'string' ? origin : 'missing' })
+      return
+    }
+
+    const clientIp = getClientIp(request)
+    const bannedUntil = bannedIps.get(clientIp) ?? 0
+    if (bannedUntil > Date.now()) {
+      rejectUpgrade(socket, 403, 'Forbidden')
+      return
+    }
+    if (bannedUntil) bannedIps.delete(clientIp)
+    if ((connectionsByIp.get(clientIp) ?? 0) >= maxPerIp) {
+      rejectUpgrade(socket, 429, 'Too Many Requests')
+      return
+    }
+
+    webSocketServer.handleUpgrade(request, socket, head, (client) => {
+      webSocketServer.emit('connection', client, request)
+    })
+  })
+
+  webSocketServer.on('connection', (socket, request) => {
+    socket.id = randomUUID()
+    socket.clientIp = getClientIp(request)
+    socket.isAlive = true
+    socket.violations = 0
+    socket.rateLimits = new Map()
+    socket.blockedPeerIds = new Set()
+    clients.add(socket)
+    connectionsByIp.set(socket.clientIp, (connectionsByIp.get(socket.clientIp) ?? 0) + 1)
+    log('info', 'connect', { clientId: socket.id })
+
+    socket.on('pong', () => { socket.isAlive = true })
+    socket.on('message', (raw, isBinary) => {
+      void handleMessage(socket, raw, isBinary).catch((error) => {
+        log('error', 'message_handler_failed', { clientId: socket.id, error: error instanceof Error ? error.message : 'unknown error' })
+        send(socket, { type: 'error', message: 'The server could not process that message.' })
+      })
+    })
+    socket.on('error', (error) => {
+      log('warn', 'socket_error', { clientId: socket.id, error: error.message })
+    })
+    socket.on('close', (code) => {
+      removeFromQueue(socket)
+      unpair(socket)
+      clients.delete(socket)
+      const count = (connectionsByIp.get(socket.clientIp) ?? 1) - 1
+      if (count > 0) connectionsByIp.set(socket.clientIp, count)
+      else connectionsByIp.delete(socket.clientIp)
+      log('info', 'disconnect', { clientId: socket.id, code })
+    })
+  })
+
+  webSocketServer.on('error', (error) => log('error', 'websocket_server_error', { error: error.message }))
+  httpServer.on('error', (error) => log('error', 'http_server_error', { error: error.message }))
+
+  const heartbeat = setInterval(() => {
+    for (const socket of webSocketServer.clients) {
+      if (!socket.isAlive) {
+        socket.terminate()
+        continue
+      }
+      socket.isAlive = false
+      socket.ping()
+    }
+  }, heartbeatMs)
+  heartbeat.unref()
+
+  const ready = new Promise((resolve, reject) => {
+    const handleError = (error) => {
+      httpServer.off('listening', handleListening)
+      reject(error)
+    }
+    const handleListening = () => {
+      httpServer.off('error', handleError)
+      log('info', 'listening', { host, port: httpServer.address().port })
+      resolve()
+    }
+    httpServer.once('error', handleError)
+    httpServer.once('listening', handleListening)
+    httpServer.listen(port, host)
+  })
+
+  async function close() {
+    clearInterval(heartbeat)
+    for (const socket of webSocketServer.clients) socket.close(1001, 'Server shutting down')
+    await new Promise((resolve, reject) => {
+      webSocketServer.close((error) => error ? reject(error) : resolve())
+    })
+    if (httpServer.listening) {
+      await new Promise((resolve, reject) => {
+        httpServer.close((error) => error ? reject(error) : resolve())
+      })
+    }
+  }
+
+  return { httpServer, webSocketServer, ready, close }
+}
+
+async function main() {
+  const service = createSignalServer()
+  try {
+    await service.ready
+  } catch (error) {
+    console.error(JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      event: 'startup_failed',
+      error: error instanceof Error ? error.message : 'unknown error',
+    }))
+    process.exitCode = 1
+    return
+  }
+
+  let shuttingDown = false
+  const shutdown = async (signal) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'info', event: 'shutdown', signal }))
+    try {
+      await service.close()
+    } catch (error) {
+      console.error(JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'error',
+        event: 'shutdown_failed',
+        error: error instanceof Error ? error.message : 'unknown error',
+      }))
+      process.exitCode = 1
+    }
+  }
+  process.once('SIGINT', () => { void shutdown('SIGINT') })
+  process.once('SIGTERM', () => { void shutdown('SIGTERM') })
+}
+
+const isEntryPoint = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url
+
+if (isEntryPoint) void main()
