@@ -5,6 +5,12 @@ export type SignalingStatus = 'offline' | 'connecting' | 'connected' | 'reconnec
 
 const maxReconnects = 5
 
+function logSignaling(event: string, details: Record<string, unknown>) {
+  if (new URLSearchParams(window.location.search).get('debug') === '1') {
+    console.info('[Tomingle signaling]', event, details)
+  }
+}
+
 function getSignalUrl(): string {
   const configuredUrl = import.meta.env.VITE_SIGNAL_URL?.trim()
   if (configuredUrl) return configuredUrl
@@ -21,8 +27,12 @@ function isServerMessage(value: unknown): value is ServerMessage {
   if (message.type === 'matched') return typeof message.initiator === 'boolean'
   if (message.type === 'signal') return Boolean(message.signal && typeof message.signal === 'object')
   if (message.type === 'chat') return typeof message.text === 'string'
+    && (message.id === undefined || typeof message.id === 'string')
+  if (message.type === 'chat-sent') return typeof message.id === 'string'
+  if (message.type === 'media-state') return typeof message.camera === 'boolean' && typeof message.mic === 'boolean'
   if (message.type === 'peer-left' || message.type === 'report-received') return true
   return message.type === 'error' && typeof message.message === 'string'
+    && (message.requestId === undefined || typeof message.requestId === 'string')
 }
 
 export function useSignaling(
@@ -51,6 +61,11 @@ export function useSignaling(
 
   const send = useCallback((message: ClientMessage): boolean => {
     const socket = socketRef.current
+    logSignaling('outgoing message', {
+      type: message.type,
+      readyState: socket?.readyState ?? 'no socket',
+      socketIsCurrent: socket !== null && socket === socketRef.current,
+    })
     if (!socket || socket.readyState !== WebSocket.OPEN) return false
     socket.send(JSON.stringify(message))
     return true
@@ -108,6 +123,13 @@ export function useSignaling(
 
       try {
         const parsed: unknown = JSON.parse(event.data)
+        logSignaling('incoming message', {
+          type: parsed && typeof parsed === 'object' && 'type' in parsed && typeof parsed.type === 'string'
+            ? parsed.type
+            : 'invalid',
+          readyState: socket.readyState,
+          socketIsCurrent: socket === socketRef.current,
+        })
         if (!isServerMessage(parsed)) throw new Error('Invalid signaling message shape')
         if (parsed.type === 'peer-left') shouldJoin.current = false
         if (parsed.type === 'matched' || parsed.type === 'chat' || parsed.type === 'signal') retryCount.current = 0
@@ -122,7 +144,13 @@ export function useSignaling(
       if (socket.readyState !== WebSocket.CLOSED) socket.close()
     }
 
-    socket.onclose = () => {
+    socket.onclose = (event) => {
+      logSignaling('socket closed', {
+        code: event.code,
+        reason: event.reason,
+        wasClean: event.wasClean,
+        socketIsCurrent: socket === socketRef.current,
+      })
       if (socketRef.current !== socket) return
       socketRef.current = null
       if (stableTimer.current) clearTimeout(stableTimer.current)
@@ -168,7 +196,10 @@ export function useSignaling(
     updateStatus('offline')
   }, [send, updateStatus])
 
-  const sendChat = useCallback((text: string) => send({ type: 'chat', text }), [send])
+  const sendChat = useCallback((text: string, id: string) => send({ type: 'chat', text, id }), [send])
+  const sendMediaState = useCallback((camera: boolean, mic: boolean) => (
+    send({ type: 'media-state', camera, mic })
+  ), [send])
   const sendSignal = useCallback((signal: SignalPayload) => send({ type: 'signal', signal }), [send])
   const sendReport = useCallback((reason: ReportReason, note: string) => (
     send({ type: 'report', reason, note })
@@ -190,5 +221,5 @@ export function useSignaling(
     socket?.close(1000, 'Page closed')
   }, [])
 
-  return { status, join, next, leave, send, sendChat, sendSignal, sendReport, blockAndSkip }
+  return { status, join, next, leave, send, sendChat, sendMediaState, sendSignal, sendReport, blockAndSkip }
 }

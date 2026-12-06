@@ -80,18 +80,18 @@ export function useMedia() {
   }, [])
 
   const toggleCamera = useCallback(() => {
-    setCameraEnabled((enabled) => {
-      streamRef.current?.getVideoTracks().forEach((track) => { track.enabled = !enabled })
-      return !enabled
-    })
-  }, [])
+    const enabled = !cameraEnabled
+    streamRef.current?.getVideoTracks().forEach((track) => { track.enabled = enabled })
+    setCameraEnabled(enabled)
+    return enabled
+  }, [cameraEnabled])
 
   const toggleMicrophone = useCallback(() => {
-    setMicrophoneEnabled((enabled) => {
-      streamRef.current?.getAudioTracks().forEach((track) => { track.enabled = !enabled })
-      return !enabled
-    })
-  }, [])
+    const enabled = !microphoneEnabled
+    streamRef.current?.getAudioTracks().forEach((track) => { track.enabled = enabled })
+    setMicrophoneEnabled(enabled)
+    return enabled
+  }, [microphoneEnabled])
 
   const setSpeakerOutput = useCallback(async (element: HTMLMediaElement | null, id: string) => {
     if (!element || !supportsSinkSelection(element)) {

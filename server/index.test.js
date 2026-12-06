@@ -92,7 +92,7 @@ function rejectedStatus(url, headers) {
   })
 }
 
-test('matches two clients and relays signal, chat, and peer-left', async (t) => {
+test('matches two clients and relays signal, bidirectional chat, media state, and peer-left', async (t) => {
   const { url } = await createTestService(t)
   const first = await openClient(url)
   const second = await openClient(url)
@@ -116,8 +116,24 @@ test('matches two clients and relays signal, chat, and peer-left', async (t) => 
   })
 
   const receivedChat = nextMessage(second, (message) => message.type === 'chat')
-  first.send(JSON.stringify({ type: 'chat', text: 'Hello there' }))
-  assert.deepEqual(await receivedChat, { type: 'chat', text: 'Hello there' })
+  const firstChatAck = nextMessage(first, (message) => message.type === 'chat-sent')
+  first.send(JSON.stringify({ type: 'chat', id: 'first-message', text: 'Hello there' }))
+  assert.deepEqual(await receivedChat, { type: 'chat', id: 'first-message', text: 'Hello there' })
+  assert.deepEqual(await firstChatAck, { type: 'chat-sent', id: 'first-message' })
+
+  const receivedReply = nextMessage(first, (message) => message.type === 'chat')
+  const secondChatAck = nextMessage(second, (message) => message.type === 'chat-sent')
+  second.send(JSON.stringify({ type: 'chat', id: 'second-message', text: 'Hello back' }))
+  assert.deepEqual(await receivedReply, { type: 'chat', id: 'second-message', text: 'Hello back' })
+  assert.deepEqual(await secondChatAck, { type: 'chat-sent', id: 'second-message' })
+
+  const receivedMediaState = nextMessage(second, (message) => message.type === 'media-state')
+  first.send(JSON.stringify({ type: 'media-state', camera: false, mic: true }))
+  assert.deepEqual(await receivedMediaState, { type: 'media-state', camera: false, mic: true })
+
+  const reverseMediaState = nextMessage(first, (message) => message.type === 'media-state')
+  second.send(JSON.stringify({ type: 'media-state', camera: true, mic: false }))
+  assert.deepEqual(await reverseMediaState, { type: 'media-state', camera: true, mic: false })
 
   const leftNotice = nextMessage(second, (message) => message.type === 'peer-left')
   first.close()
@@ -141,8 +157,15 @@ test('rejects invalid and oversized protocol messages', async (t) => {
     client.once('close', (code) => resolve(code))
     client.once('error', reject)
   })
+
   client.send(JSON.stringify({ type: 'join', unexpected: true }))
   assert.equal(await policyClose, 1008)
+
+  const invalidMediaClient = await openClient(url)
+  t.after(() => invalidMediaClient.close())
+  const invalidMediaState = nextMessage(invalidMediaClient, (message) => message.type === 'error')
+  invalidMediaClient.send(JSON.stringify({ type: 'media-state', camera: 'off', mic: false }))
+  assert.match((await invalidMediaState).message, /boolean camera and mic/)
 
   const oversizedClient = await openClient(url)
   t.after(() => oversizedClient.close())
@@ -152,6 +175,20 @@ test('rejects invalid and oversized protocol messages', async (t) => {
   })
   oversizedClient.send('x'.repeat(33 * 1024))
   assert.equal(await oversizedClose, 1009)
+})
+
+test('reports chat as not sent when the sender has no active peer', async (t) => {
+  const { url } = await createTestService(t)
+  const client = await openClient(url)
+  t.after(() => client.close())
+
+  const error = nextMessage(client, (message) => message.type === 'error')
+  client.send(JSON.stringify({ type: 'chat', id: 'orphan-message', text: 'Hello' }))
+  assert.deepEqual(await error, {
+    type: 'error',
+    message: 'Message not sent: there is no active conversation.',
+    requestId: 'orphan-message',
+  })
 })
 
 test('limits chat rate and reports the limit to the sender', async (t) => {

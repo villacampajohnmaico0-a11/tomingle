@@ -3,7 +3,9 @@
 Tomingle is a React 19 + TypeScript video-chat frontend with a small Node.js
 WebSocket matchmaking and signaling service. The browser uses WebRTC for
 peer-to-peer audio/video. The signaling service forwards connection setup and
-relays chat text; it does not record media or persist chat.
+relays chat text and camera/microphone state flags; it does not record media or
+persist chat. Chat messages receive a server acknowledgement and show a
+not-sent status if delivery is rejected.
 
 ## Requirements
 
@@ -146,9 +148,11 @@ For a real-device call, append `?debug=1` to `/chat` on both devices and open
 each browser's developer console. `[Tomingle WebRTC]` entries report local
 tracks before offer/answer creation, received remote tracks, video attachment
 and playback results, ICE/peer states, selected candidate types, and inbound
-audio/video stats every two seconds. Increasing `bytesReceived` and
-`framesDecoded` indicates media is arriving; `relay` candidates indicate TURN
-is being used. Remove `?debug=1` to disable these diagnostic logs.
+and outbound audio/video stats every two seconds. `[Tomingle signaling]`
+entries report outgoing/incoming message types, socket readiness, and close
+events without logging chat contents. Increasing `bytesReceived` and
+`framesDecoded` indicates remote media is arriving; `relay` candidates indicate
+TURN is being used. Remove `?debug=1` to disable browser diagnostic logs.
 
 ## Production checklist
 

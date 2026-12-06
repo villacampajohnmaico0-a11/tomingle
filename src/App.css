@@ -569,6 +569,53 @@ h4 {
   font-weight: var(--weight-semibold);
 }
 
+.remote-camera-off {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: var(--space-3);
+  background: var(--surface-2);
+  color: var(--ink);
+  text-align: center;
+}
+
+.remote-camera-off > span:last-child {
+  color: var(--muted);
+  font-size: var(--text-14);
+}
+
+.remote-camera-avatar {
+  display: grid;
+  width: 4.5rem;
+  height: 4.5rem;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.remote-mic-badge {
+  position: absolute;
+  z-index: 3;
+  top: var(--space-4);
+  right: var(--space-4);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-pill);
+  background: var(--danger-soft);
+  color: var(--danger);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-14);
+  font-weight: var(--weight-semibold);
+}
+
 .match-state h2 {
   margin: var(--space-6) 0 var(--space-2);
   font-size: var(--text-24);
@@ -640,6 +687,10 @@ h4 {
   transform: scaleX(-1);
 }
 
+.local-feed[data-camera-enabled="false"] {
+  visibility: hidden;
+}
+
 .local-label {
   position: absolute;
   bottom: var(--space-2);
@@ -652,14 +703,22 @@ h4 {
 }
 
 .camera-placeholder {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
   display: grid;
   width: 100%;
   height: 100%;
   place-content: center;
   justify-items: center;
   gap: var(--space-2);
+  background: var(--ink);
   color: var(--on-brand);
   font-size: var(--text-12);
+}
+
+.local-label {
+  z-index: 2;
 }
 
 .chat-controls {
@@ -779,6 +838,21 @@ h4 {
   font-size: var(--text-12);
   opacity: 0.78;
   text-align: right;
+}
+
+.message-delivery {
+  display: block;
+  margin-top: var(--space-1);
+  color: inherit;
+  font-size: var(--text-12);
+  opacity: 0.8;
+  text-align: right;
+}
+
+.message-delivery[data-status="failed"] {
+  color: var(--danger);
+  font-weight: var(--weight-semibold);
+  opacity: 1;
 }
 
 .message-compose {

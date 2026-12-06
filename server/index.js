@@ -33,6 +33,15 @@ function hasOnlyKeys(value, keys) {
     && keys.every((key) => key in value)
 }
 
+function getRequestId(value) {
+  return isOptionalObject(value)
+    && typeof value.id === 'string'
+    && value.id.length > 0
+    && value.id.length <= 80
+    ? value.id
+    : undefined
+}
+
 function isOptionalObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -90,10 +99,25 @@ function normalizeMessage(parsed) {
   }
 
   if (parsed.type === 'chat') {
-    if (!hasOnlyKeys(parsed, ['type', 'text']) || typeof parsed.text !== 'string') return { error: 'Invalid chat message.' }
+    if (!isOptionalObject(parsed)
+      || !Object.keys(parsed).every((key) => ['type', 'text', 'id'].includes(key))
+      || !('type' in parsed)
+      || !('text' in parsed)
+      || typeof parsed.text !== 'string'
+      || (parsed.id !== undefined && getRequestId(parsed) === undefined)) {
+      return { error: 'Invalid chat message.' }
+    }
     const text = cleanText(parsed.text)
     if (!text || text.length > 1000) return { error: 'Chat messages must contain 1–1000 characters.' }
-    return { message: { type: 'chat', text } }
+    return { message: { type: 'chat', text, ...(parsed.id === undefined ? {} : { id: parsed.id }) } }
+  }
+
+  if (parsed.type === 'media-state') {
+    return hasOnlyKeys(parsed, ['type', 'camera', 'mic'])
+      && typeof parsed.camera === 'boolean'
+      && typeof parsed.mic === 'boolean'
+      ? { message: parsed }
+      : { error: 'Media state must contain boolean camera and mic values.' }
   }
 
   if (parsed.type === 'report') {
@@ -142,7 +166,9 @@ export function createSignalServer(options = {}) {
   }
 
   function send(socket, message) {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
+    if (socket.readyState !== WebSocket.OPEN) return false
+    socket.send(JSON.stringify(message))
+    return true
   }
 
   function rejectUpgrade(socket, status, reason) {
@@ -222,20 +248,20 @@ export function createSignalServer(options = {}) {
     }
   }
 
-  function violation(socket, message) {
+  function violation(socket, message, requestId) {
     socket.violations += 1
-    send(socket, { type: 'error', message })
+    send(socket, { type: 'error', message, ...(requestId ? { requestId } : {}) })
     log('warn', 'protocol_violation', { clientId: socket.id, count: socket.violations, message })
     if (socket.violations >= 3) socket.close(1008, 'Repeated invalid requests')
   }
 
-  function withinLimit(socket, key, maxCount, intervalMs) {
+  function withinLimit(socket, key, maxCount, intervalMs, requestId) {
     const now = Date.now()
     const previous = socket.rateLimits.get(key) ?? []
     const recent = previous.filter((timestamp) => now - timestamp < intervalMs)
     if (recent.length >= maxCount) {
       socket.rateLimits.set(key, recent)
-      violation(socket, 'You are sending requests too quickly. Please wait and try again.')
+      violation(socket, 'You are sending requests too quickly. Please wait and try again.', requestId)
       return false
     }
     recent.push(now)
@@ -314,7 +340,7 @@ export function createSignalServer(options = {}) {
     }
     const normalized = normalizeMessage(parsed)
     if (normalized.error) {
-      violation(socket, normalized.error)
+      violation(socket, normalized.error, getRequestId(parsed))
       return
     }
     const message = normalized.message
@@ -348,8 +374,78 @@ export function createSignalServer(options = {}) {
     }
 
     if (message.type === 'chat') {
-      if (!withinLimit(socket, 'chat', 20, 10_000)) return
-      if (socket.peer) send(socket.peer, { type: 'chat', text: message.text })
+      if (!withinLimit(socket, 'chat', 20, 10_000, message.id)) return
+      const peer = socket.peer
+      if (!peer || peer.peer !== socket || peer.readyState !== WebSocket.OPEN) {
+        log('warn', 'chat_dropped', {
+          clientId: socket.id,
+          peerId: peer?.id ?? null,
+          requestId: message.id ?? null,
+          reason: 'no_active_peer',
+        })
+        send(socket, {
+          type: 'error',
+          message: 'Message not sent: there is no active conversation.',
+          ...(message.id ? { requestId: message.id } : {}),
+        })
+        return
+      }
+      const relayed = send(peer, {
+        type: 'chat',
+        text: message.text,
+        ...(message.id ? { id: message.id } : {}),
+      })
+      if (!relayed) {
+        log('warn', 'chat_dropped', {
+          clientId: socket.id,
+          peerId: peer.id,
+          requestId: message.id ?? null,
+          reason: 'peer_socket_not_open',
+        })
+        send(socket, {
+          type: 'error',
+          message: 'Message not sent: the other person disconnected.',
+          ...(message.id ? { requestId: message.id } : {}),
+        })
+        return
+      }
+      log('info', 'chat_relayed', {
+        clientId: socket.id,
+        peerId: peer.id,
+        requestId: message.id ?? null,
+        textLength: message.text.length,
+      })
+      if (message.id) send(socket, { type: 'chat-sent', id: message.id })
+      return
+    }
+
+    if (message.type === 'media-state') {
+      if (!withinLimit(socket, 'media-state', 20, 10_000)) return
+      const peer = socket.peer
+      if (!peer || peer.peer !== socket || peer.readyState !== WebSocket.OPEN) {
+        log('warn', 'media_state_dropped', {
+          clientId: socket.id,
+          peerId: peer?.id ?? null,
+          reason: 'no_active_peer',
+        })
+        send(socket, { type: 'error', message: 'Media state could not be sent: there is no active conversation.' })
+        return
+      }
+      if (!send(peer, { type: 'media-state', camera: message.camera, mic: message.mic })) {
+        log('warn', 'media_state_dropped', {
+          clientId: socket.id,
+          peerId: peer.id,
+          reason: 'peer_socket_not_open',
+        })
+        send(socket, { type: 'error', message: 'Media state could not be sent: the other person disconnected.' })
+        return
+      }
+      log('info', 'media_state_relayed', {
+        clientId: socket.id,
+        peerId: peer.id,
+        camera: message.camera,
+        mic: message.mic,
+      })
       return
     }
 

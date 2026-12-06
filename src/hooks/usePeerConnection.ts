@@ -145,6 +145,11 @@ export function usePeerConnection(
               && 'kind' in stat
               && stat.kind === 'audio'
             )) as RTCInboundRtpStreamStats | undefined
+            const outboundVideo = stats.find((stat) => (
+              stat.type === 'outbound-rtp'
+              && 'kind' in stat
+              && stat.kind === 'video'
+            )) as RTCOutboundRtpStreamStats | undefined
             const selectedPairId = stats.find((stat) => (
               stat.type === 'transport'
               && 'selectedCandidatePairId' in stat
@@ -182,6 +187,10 @@ export function usePeerConnection(
               inboundAudio: inboundAudio ? {
                 bytesReceived: inboundAudio.bytesReceived,
                 packetsReceived: inboundAudio.packetsReceived,
+              } : null,
+              outboundVideo: outboundVideo ? {
+                bytesSent: outboundVideo.bytesSent,
+                framesSent: outboundVideo.framesSent,
               } : null,
             })
           }).catch((error: unknown) => {

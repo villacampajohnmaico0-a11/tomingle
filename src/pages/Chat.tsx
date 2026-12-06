@@ -13,6 +13,7 @@ import {
   Settings,
   SkipForward,
   Users,
+  UserRound,
   Video,
   X,
 } from 'lucide-react'
@@ -58,9 +59,12 @@ export function ChatPage() {
   const navigate = useNavigate()
   const localVideoRef = useRef<HTMLVideoElement>(null)
   const remoteVideoRef = useRef<HTMLVideoElement>(null)
+  const messageListRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLElement>(null)
   const panelTouchStart = useRef<number | null>(null)
   const peerApiRef = useRef<ReturnType<typeof usePeerConnection> | null>(null)
+  const signalingApiRef = useRef<ReturnType<typeof useSignaling> | null>(null)
+  const localMediaStateRef = useRef({ camera: true, mic: true })
   const phaseRef = useRef<ConnectionState>('idle')
   const [phase, setPhase] = useState<ConnectionState>('idle')
   const [banner, setBanner] = useState<{ tone: 'error' | 'success' | 'warning'; text: string } | null>(null)
@@ -71,6 +75,8 @@ export function ChatPage() {
   const [remoteHasVideoFrame, setRemoteHasVideoFrame] = useState(false)
   const [remoteVideoTimedOut, setRemoteVideoTimedOut] = useState(false)
   const [remoteVideoPaused, setRemoteVideoPaused] = useState(false)
+  const [remoteCameraEnabled, setRemoteCameraEnabled] = useState(true)
+  const [remoteMicrophoneEnabled, setRemoteMicrophoneEnabled] = useState(true)
   const [playbackNeedsGesture, setPlaybackNeedsGesture] = useState(false)
   const [isMobile, setIsMobile] = useState(() => window.matchMedia(mobileLayoutQuery).matches)
   const [waitingHint, setWaitingHint] = useState(false)
@@ -105,22 +111,37 @@ export function ChatPage() {
       setRemoteHasVideoFrame(false)
       setRemoteVideoTimedOut(false)
       setRemoteVideoPaused(false)
+      setRemoteCameraEnabled(true)
+      setRemoteMicrophoneEnabled(true)
+      if (!signalingApiRef.current?.sendMediaState(localMediaStateRef.current.camera, localMediaStateRef.current.mic)) {
+        setBanner({ tone: 'warning', text: 'Camera and microphone status could not be shared yet; it will be sent when you reconnect.' })
+      }
       setPhaseState('connecting')
       void peerApiRef.current?.connect(message.initiator)
     } else if (message.type === 'signal') {
       void peerApiRef.current?.handleSignal(message.signal)
     } else if (message.type === 'chat') {
       const newMessage: ChatMessage = {
-        id: createMessageId(),
+        id: message.id ?? createMessageId(),
         mine: false,
         text: message.text,
         timestamp: Date.now(),
+        delivery: 'sent',
       }
       setMessages((current) => [...current, newMessage])
       if (isMobile && !chatOpen) setUnread((current) => current + 1)
+    } else if (message.type === 'chat-sent') {
+      setMessages((current) => current.map((item) => (
+        item.id === message.id ? { ...item, delivery: 'sent' } : item
+      )))
+    } else if (message.type === 'media-state') {
+      setRemoteCameraEnabled(message.camera)
+      setRemoteMicrophoneEnabled(message.mic)
     } else if (message.type === 'peer-left') {
       peerApiRef.current?.close()
       setWaitingHint(false)
+      setRemoteCameraEnabled(true)
+      setRemoteMicrophoneEnabled(true)
       setPhaseState('idle')
       setBanner({ tone: 'warning', text: 'The other person left. Find another person whenever you’re ready.' })
     } else if (message.type === 'report-received') {
@@ -132,8 +153,14 @@ export function ChatPage() {
     } else if (message.type === 'error') {
       setReportPending(false)
       setWaitingHint(false)
-      setBanner({ tone: 'error', text: message.message })
-      if (phaseRef.current !== 'connected') setPhaseState('error')
+      if (message.requestId) {
+        setMessages((current) => current.map((item) => (
+          item.id === message.requestId ? { ...item, delivery: 'failed' } : item
+        )))
+      } else {
+        setBanner({ tone: 'error', text: message.message })
+      }
+      if (!message.requestId && peerApiRef.current?.status !== 'connected') setPhaseState('error')
     }
   }, [chatOpen, isMobile, setPhaseState])
 
@@ -141,11 +168,27 @@ export function ChatPage() {
   const peer = usePeerConnection(stream, signaling.sendSignal)
   useLayoutEffect(() => {
     peerApiRef.current = peer
-  }, [peer])
+    signalingApiRef.current = signaling
+    localMediaStateRef.current = { camera: media.cameraEnabled, mic: media.microphoneEnabled }
+  }, [media.cameraEnabled, media.microphoneEnabled, peer, signaling])
+
+  const attachLocalVideo = useCallback((video: HTMLVideoElement | null) => {
+    localVideoRef.current = video
+    if (!video) return
+    video.srcObject = stream
+    if (stream) {
+      void video.play().catch((error: unknown) => {
+        logWebRtc('local video play rejected', {
+          error: error instanceof Error ? error.message : String(error),
+        })
+      })
+    }
+  }, [stream])
 
   useEffect(() => {
-    if (localVideoRef.current) localVideoRef.current.srcObject = stream
-  }, [stream])
+    const list = messageListRef.current
+    if (list) list.scrollTop = list.scrollHeight
+  }, [messages])
 
   useEffect(() => {
     const video = remoteVideoRef.current
@@ -290,6 +333,8 @@ export function ChatPage() {
   const moveToNext = () => {
     peer.close()
     setMessages([])
+    setRemoteCameraEnabled(true)
+    setRemoteMicrophoneEnabled(true)
     setWaitingHint(false)
     setBanner(null)
     setPhaseState('searching')
@@ -317,13 +362,38 @@ export function ChatPage() {
 
   const sendChat = () => {
     const text = draft.trim()
-    if (!text || phase !== 'connected') return
-    if (!signaling.sendChat(text)) {
-      setBanner({ tone: 'error', text: 'The message could not be sent because the signaling service is disconnected.' })
+    if (!text || peer.status !== 'connected') return
+    const id = createMessageId()
+    const sent = signaling.sendChat(text, id)
+    setMessages((current) => [...current, {
+      id,
+      mine: true,
+      text,
+      timestamp: Date.now(),
+      delivery: sent ? 'sending' : 'failed',
+    }])
+    if (!sent) {
+      setBanner({ tone: 'error', text: 'Message not sent: the signaling service is disconnected. Your text remains in the input.' })
       return
     }
-    setMessages((current) => [...current, { id: createMessageId(), mine: true, text, timestamp: Date.now() }])
     setDraft('')
+  }
+
+  const publishMediaState = (camera: boolean, mic: boolean) => {
+    if (peer.status === 'idle' || signaling.status !== 'connected') return
+    if (!signaling.sendMediaState(camera, mic)) {
+      setBanner({ tone: 'warning', text: 'Camera or microphone status could not be shared with the other person.' })
+    }
+  }
+
+  const toggleCamera = () => {
+    const camera = media.toggleCamera()
+    publishMediaState(camera, media.microphoneEnabled)
+  }
+
+  const toggleMicrophone = () => {
+    const mic = media.toggleMicrophone()
+    publishMediaState(media.cameraEnabled, mic)
   }
 
   const submitReport = (event: FormEvent<HTMLFormElement>) => {
@@ -346,6 +416,8 @@ export function ChatPage() {
     }
     peer.close()
     setMessages([])
+    setRemoteCameraEnabled(true)
+    setRemoteMicrophoneEnabled(true)
     setReportBlockOpen(false)
     setReportOpen(false)
     setPhaseState('searching')
@@ -537,6 +609,18 @@ export function ChatPage() {
             {connectionState === 'connected' && remoteVideoPaused && (
               <div className="remote-media-badge" role="status">Remote video paused</div>
             )}
+            {connectionState === 'connected' && !remoteCameraEnabled && (
+              <div className="remote-camera-off" role="status" aria-live="polite">
+                <span className="remote-camera-avatar"><UserRound size={36} aria-hidden="true" /></span>
+                <strong>Camera off</strong>
+                <span>Your chat partner turned off their camera.</span>
+              </div>
+            )}
+            {connectionState === 'connected' && !remoteMicrophoneEnabled && (
+              <div className="remote-mic-badge" role="status" aria-label="Your chat partner muted their microphone">
+                <MicOff size={16} aria-hidden="true" /> Muted
+              </div>
+            )}
             {connectionState === 'connected' && remoteHasVideoFrame && playbackNeedsGesture && (
               <div className="remote-playback-overlay">
                 <Button variant="secondary" onClick={enableRemotePlayback}>
@@ -547,10 +631,17 @@ export function ChatPage() {
           </div>
 
           <div className="local-preview" aria-label="Your camera preview">
-            {stream && media.cameraEnabled ? (
-              <video ref={localVideoRef} autoPlay muted playsInline aria-label="Your video preview" />
-            ) : (
-              <div className="camera-placeholder"><CameraOff size={22} aria-hidden="true" /><span>Camera off</span></div>
+            <video
+              className="local-feed"
+              data-camera-enabled={Boolean(stream && media.cameraEnabled)}
+              ref={attachLocalVideo}
+              autoPlay
+              muted
+              playsInline
+              aria-label="Your video preview"
+            />
+            {(!stream || !media.cameraEnabled) && (
+              <div className="camera-placeholder"><CameraOff size={22} aria-hidden="true" /><span>{stream ? 'Camera off' : 'Camera unavailable'}</span></div>
             )}
             <span className="local-label">You</span>
           </div>
@@ -562,7 +653,7 @@ export function ChatPage() {
               data-active={!media.microphoneEnabled}
               aria-label={media.microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
               title={media.microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
-              onClick={media.toggleMicrophone}
+              onClick={toggleMicrophone}
               disabled={!media.stream}
             >
               {media.microphoneEnabled ? <Mic size={20} /> : <MicOff size={20} />}
@@ -573,7 +664,7 @@ export function ChatPage() {
               data-active={!media.cameraEnabled}
               aria-label={media.cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
               title={media.cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
-              onClick={media.toggleCamera}
+              onClick={toggleCamera}
               disabled={!media.stream}
             >
               {media.cameraEnabled ? <Camera size={20} /> : <CameraOff size={20} />}
@@ -655,7 +746,7 @@ export function ChatPage() {
               <X size={20} />
             </Button>
           </div>
-          <div className="chat-message-list" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation messages">
+          <div ref={messageListRef} className="chat-message-list" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation messages">
             {messages.length === 0 ? (
               <div className="chat-empty"><MessageCircle size={24} aria-hidden="true" /><p>Messages will appear here after you connect.</p></div>
             ) : messages.map((message) => (
@@ -664,6 +755,11 @@ export function ChatPage() {
                 <time dateTime={new Date(message.timestamp).toISOString()}>
                   {new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(message.timestamp)}
                 </time>
+                {message.mine && message.delivery && (
+                  <small className="message-delivery" data-status={message.delivery} role={message.delivery === 'failed' ? 'status' : undefined}>
+                    {message.delivery === 'failed' ? 'Message not sent' : message.delivery === 'sending' ? 'Sending…' : 'Sent'}
+                  </small>
+                )}
               </div>
             ))}
           </div>
@@ -676,7 +772,7 @@ export function ChatPage() {
               maxLength={1000}
               disabled={connectionState !== 'connected'}
             />
-            <Button variant="primary" size="md" aria-label="Send message" disabled={connectionState !== 'connected' || !draft.trim()}>
+            <Button type="submit" variant="primary" size="md" aria-label="Send message" disabled={connectionState !== 'connected' || !draft.trim()}>
               <Send size={20} />
             </Button>
           </form>
