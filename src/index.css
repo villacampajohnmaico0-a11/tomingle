@@ -1,3 +1,4 @@
+@import "@fontsource/caveat/latin-600.css";
 @import "tailwindcss";
 
 @font-face {
@@ -20,6 +21,7 @@
 
   --font-body: "Tomingle UI", Inter, "Segoe UI", system-ui, sans-serif;
   --font-display: var(--font-body);
+  --font-handwriting: "Caveat", "Segoe Print", cursive;
 
   --text-12: 0.75rem;
   --text-14: 0.875rem;

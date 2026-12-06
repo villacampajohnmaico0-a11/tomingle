@@ -30,6 +30,14 @@ export function TextPage({ kind }: TextPageProps) {
               </p>
             </section>
             <section>
+              <h2>Social sign-in</h2>
+              <p>
+                Social sign-in is not available yet. The Google, Facebook, and
+                Apple buttons are a preview only and do not send account
+                information to those providers.
+              </p>
+            </section>
+            <section>
               <h2>Text chat and connection data</h2>
               <p>
                 Text chat is relayed through the signaling service and is not

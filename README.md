@@ -67,6 +67,30 @@ Vite embeds `VITE_*` values into the public JavaScript bundle; they are not
 secrets. Do not put long-lived TURN credentials there. Use short-lived TURN
 credentials from a backend for a public deployment.
 
+## Social sign-in integration
+
+The landing page's Google, Facebook, and Apple buttons are UI-only. The
+`src/auth` module exposes a provider interface and a stub that returns
+`not configured`; it does not create users or send credentials anywhere.
+To enable sign-in later, replace the stub with a real adapter (for example,
+Firebase Auth, Supabase Auth, Clerk, or Auth.js), add the provider SDK and
+server-side session/token validation as appropriate, and connect its result to
+the app without weakening the existing 18+ check before matchmaking.
+
+For production, configure `https://tomingle.vercel.app` as the allowed web
+origin and `https://tomingle.vercel.app/auth/callback` as the app return URL
+when the chosen SDK supports that route. Register the provider-specific
+callback URL shown by the selected service too; some providers (including
+Firebase) use a provider-hosted callback endpoint instead of the app URL.
+Use the corresponding localhost callback only for local development, and
+register each production or preview origin explicitly rather than using a
+wildcard. Apple and Facebook sign-in require developer accounts and their
+provider review/configuration before release.
+
+The landing-page handwritten accents use the locally bundled Caveat font
+(`@fontsource/caveat`, SIL Open Font License 1.1); the font is decorative and
+has a system cursive fallback.
+
 ## Deploy the signaling service
 
 Deploy `server/index.js` as a persistent Node.js WebSocket web service (for
