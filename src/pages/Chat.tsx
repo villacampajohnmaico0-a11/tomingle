@@ -206,6 +206,11 @@ export function ChatPage() {
   useLayoutEffect(() => {
     peerApiRef.current = peer
   }, [peer])
+  useEffect(() => {
+    if (!banner) return
+    const timeout = window.setTimeout(() => setBanner(null), banner.tone === 'success' ? 3000 : 8000)
+    return () => window.clearTimeout(timeout)
+  }, [banner])
 
   const attachLocalVideo = useCallback((video: HTMLVideoElement | null) => {
     localVideoRef.current = video
@@ -631,7 +636,6 @@ export function ChatPage() {
               <div className="status-banner" data-tone={banner.tone} role={banner.tone === 'error' ? 'alert' : 'status'} aria-live="polite">
                 {banner.tone === 'error' ? <AlertCircle size={20} aria-hidden="true" /> : <CheckCircle size={20} aria-hidden="true" />}
                 <span>{banner.text}</span>
-                <Button variant="icon" size="sm" aria-label="Dismiss message" onClick={() => setBanner(null)}><X size={18} /></Button>
               </div>
             </div>
           )}

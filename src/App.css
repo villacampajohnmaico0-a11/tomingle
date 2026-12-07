@@ -1052,10 +1052,6 @@ h4 {
   color: var(--warning-ink);
 }
 
-.status-banner button {
-  margin-left: auto;
-}
-
 .waiting-hint {
   margin-top: var(--space-4);
   border-radius: var(--radius-md);
