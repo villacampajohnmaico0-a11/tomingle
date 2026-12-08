@@ -1,5 +1,6 @@
 import { ArrowRight, Camera, LockKeyhole, ShieldCheck, SkipForward, Users, Video } from 'lucide-react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useEffect, useRef } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth, type AuthProviderName } from '../auth'
 import { Button } from '../components/Button'
 import { Footer } from '../components/Footer'
@@ -47,8 +48,18 @@ function SocialMark({ provider }: { provider: AuthProviderName }) {
 
 export function Home() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const infoPanelRef = useRef<HTMLDetailsElement>(null)
   const onlineCount = usePresence()
   const { notice, clearNotice, signInWithProvider } = useAuth()
+
+  useEffect(() => {
+    if (location.hash !== '#safety') return
+    const panel = infoPanelRef.current
+    if (!panel) return
+    panel.open = true
+    requestAnimationFrame(() => document.getElementById('safety')?.scrollIntoView({ block: 'start' }))
+  }, [location.hash])
 
   return (
     <main className="home">
@@ -104,46 +115,52 @@ export function Home() {
         </div>
         <div className="home-art-zone home-art-zone--right"><RightArt /></div>
       </section>
-      <article className="home-seo-content">
-        <section aria-labelledby="how-it-works-heading">
-          <h2 id="how-it-works-heading">How random video chat works</h2>
-          <p>
-            Starting a conversation is simple. Choose video chat, confirm that you are an adult, and allow camera or microphone access when you are ready. Tomingle connects you with another person who is available, so you can begin talking without setting up a profile or sharing a public username.
-          </p>
-          <p>
-            Every chat is a chance to meet someone with a different story, interest, or perspective. If the conversation is not a fit, use the skip control to move on, or leave the chat at any time. You decide when to connect and when to stop.
-          </p>
-        </section>
-        <section aria-labelledby="features-heading">
-          <h2 id="features-heading">A simple Omegle alternative</h2>
-          <p>
-            Tomingle is a free, browser-based way to meet people through random video chat. There is no account required to start. Video and audio use WebRTC to connect participants directly when network conditions allow, while text chat is available alongside the call. Choose your camera and microphone in the chat settings.
-          </p>
-          <p>
-            Prefer a little context before you connect? Optional country matching lets you select a country yourself. It is off by default, and sharing your selected country is optional too. Tomingle does not use precise device location for this feature.
-          </p>
-        </section>
-        <section id="safety" aria-labelledby="safety-heading">
-          <h2 id="safety-heading">Safety while you talk to strangers</h2>
-          <p>
-            Tomingle is intended for adults 18 and older. Be considerate, protect your personal information, and do not share financial details or anything you would not want a stranger to know. No random video chat service can guarantee the behavior of every participant, so trust your judgment and end a conversation that makes you uncomfortable.
-          </p>
-          <p>
-            You can skip or leave a match, block the current participant, and send a report from the chat. Video and audio are not recorded by Tomingle’s signaling service. Peer-to-peer connections can expose network information to the person you are chatting with; read the <Link to="/privacy">Privacy Policy</Link> for details.
-          </p>
-        </section>
-        <section className="home-faq" aria-labelledby="faq-heading">
-          <h2 id="faq-heading">Frequently asked questions</h2>
-          <div>
-            {faqItems.map(({ question, answer }) => (
-              <section key={question}>
-                <h3>{question}</h3>
-                <p>{answer}</p>
-              </section>
-            ))}
-          </div>
-        </section>
-      </article>
+      <details className="home-info-panel" ref={infoPanelRef}>
+        <summary>
+          <span>How Tomingle works</span>
+          <span className="home-info-panel-close" aria-hidden="true">Close ×</span>
+        </summary>
+        <article className="home-seo-content">
+          <section aria-labelledby="how-it-works-heading">
+            <h2 id="how-it-works-heading">How random video chat works</h2>
+            <p>
+              Starting a conversation is simple. Choose video chat, confirm that you are an adult, and allow camera or microphone access when you are ready. Tomingle connects you with another person who is available, so you can begin talking without setting up a profile or sharing a public username.
+            </p>
+            <p>
+              Every chat is a chance to meet someone with a different story, interest, or perspective. If the conversation is not a fit, use the skip control to move on, or leave the chat at any time. You decide when to connect and when to stop.
+            </p>
+          </section>
+          <section aria-labelledby="features-heading">
+            <h2 id="features-heading">A simple Omegle alternative</h2>
+            <p>
+              Tomingle is a free, browser-based way to meet people through random video chat. There is no account required to start. Video and audio use WebRTC to connect participants directly when network conditions allow, while text chat is available alongside the call. Choose your camera and microphone in the chat settings.
+            </p>
+            <p>
+              Prefer a little context before you connect? Optional country matching lets you select a country yourself. It is off by default, and sharing your selected country is optional too. Tomingle does not use precise device location for this feature.
+            </p>
+          </section>
+          <section id="safety" aria-labelledby="safety-heading">
+            <h2 id="safety-heading">Safety while you talk to strangers</h2>
+            <p>
+              Tomingle is intended for adults 18 and older. Be considerate, protect your personal information, and do not share financial details or anything you would not want a stranger to know. No random video chat service can guarantee the behavior of every participant, so trust your judgment and end a conversation that makes you uncomfortable.
+            </p>
+            <p>
+              You can skip or leave a match, block the current participant, and send a report from the chat. Video and audio are not recorded by Tomingle’s signaling service. Peer-to-peer connections can expose network information to the person you are chatting with; read the <Link to="/privacy">Privacy Policy</Link> for details.
+            </p>
+          </section>
+          <section className="home-faq" aria-labelledby="faq-heading">
+            <h2 id="faq-heading">Frequently asked questions</h2>
+            <div>
+              {faqItems.map(({ question, answer }) => (
+                <section key={question}>
+                  <h3>{question}</h3>
+                  <p>{answer}</p>
+                </section>
+              ))}
+            </div>
+          </section>
+        </article>
+      </details>
       <Footer />
     </main>
   )
