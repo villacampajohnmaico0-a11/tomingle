@@ -1,18 +1,24 @@
+import { lazy, Suspense } from 'react'
 import { Route, Routes } from 'react-router-dom'
 import './App.css'
-import { ChatPage } from './pages/Chat'
 import { Home } from './pages/Home'
-import { NotFound } from './pages/NotFound'
-import { TextPage } from './pages/TextPage'
+
+const ChatPage = lazy(() => import('./pages/Chat').then((module) => ({ default: module.ChatPage })))
+const NotFound = lazy(() => import('./pages/NotFound').then((module) => ({ default: module.NotFound })))
+const TextPage = lazy(() => import('./pages/TextPage').then((module) => ({ default: module.TextPage })))
+
+function PageFallback() {
+  return <p className="visually-hidden" role="status">Loading page</p>
+}
 
 export default function App() {
   return (
     <Routes>
       <Route path="/" element={<Home />} />
-      <Route path="/chat" element={<ChatPage />} />
-      <Route path="/privacy" element={<TextPage kind="privacy" />} />
-      <Route path="/terms" element={<TextPage kind="terms" />} />
-      <Route path="*" element={<NotFound />} />
+      <Route path="/chat" element={<Suspense fallback={<PageFallback />}><ChatPage /></Suspense>} />
+      <Route path="/privacy" element={<Suspense fallback={<PageFallback />}><TextPage kind="privacy" /></Suspense>} />
+      <Route path="/terms" element={<Suspense fallback={<PageFallback />}><TextPage kind="terms" /></Suspense>} />
+      <Route path="*" element={<Suspense fallback={<PageFallback />}><NotFound /></Suspense>} />
     </Routes>
   )
 }

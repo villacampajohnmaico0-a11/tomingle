@@ -24,6 +24,8 @@ import { CountrySelector } from '../components/CountrySelector'
 import { Logo } from '../components/Logo'
 import { Modal } from '../components/Modal'
 import { OnlineIndicator } from '../components/OnlineIndicator'
+import { Seo } from '../components/Seo'
+import { seoPages } from '../seo-data'
 import { useMedia } from '../hooks/useMedia'
 import { usePeerConnection } from '../hooks/usePeerConnection'
 import { usePresence } from '../hooks/usePresence'
@@ -609,6 +611,7 @@ export function ChatPage() {
 
   return (
     <main className="chat-page">
+      <Seo page={seoPages.chat} />
       <header className="chat-header">
         <Logo compact />
         <div className="chat-header-status">

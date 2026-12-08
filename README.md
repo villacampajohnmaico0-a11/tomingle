@@ -44,11 +44,20 @@ connecting to each other.
 
 ## Deploy the frontend to Vercel
 
-The project is a Vite SPA. Configure the Vercel project with the repository
-root as the Root Directory, the Vite framework preset, `npm ci` as the install
-command, `npm run build` as the build command, and `dist` as the output
-directory. `vercel.json` rewrites client-side routes such as `/chat` to the SPA
-entry point; redeploy after adding this file.
+The project is a Vite + React app. Its build prerenders the landing page,
+privacy policy, terms, chat entry, and a custom 404 into `dist`, then serves
+route-specific metadata and client bundles. Configure the Vercel project with
+the repository root as the Root Directory, the Vite framework preset, `npm ci`
+as the install command, `npm run build` as the build command, and `dist` as
+the output directory. The explicit route rewrites in `vercel.json` point to
+the generated chat and policy pages; unknown URLs use the generated 404 page.
+
+The canonical host, Open Graph URLs, robots file, and sitemap currently use
+`https://tomingle.vercel.app`. If you deploy on a custom domain, update those
+URLs in `src/seo-data.ts`, `scripts/prerender.mjs`, `index.html`,
+`public/robots.txt`, and `public/sitemap.xml`, then redeploy. After deployment,
+verify the preferred HTTPS domain and submit `/sitemap.xml` in Google Search
+Console and Bing Webmaster Tools.
 
 The frontend needs a separately running WebSocket signaling service. In
 Vercel, open **Project → Settings → Environment Variables** and add:

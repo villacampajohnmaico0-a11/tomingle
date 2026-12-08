@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom'
 import { Footer } from '../components/Footer'
 import { Header } from '../components/Header'
+import { Seo } from '../components/Seo'
+import { seoPages } from '../seo-data'
 
 type PolicyKind = 'privacy' | 'terms'
 
@@ -13,6 +15,7 @@ export function TextPage({ kind }: TextPageProps) {
 
   return (
     <main className="text-page">
+      <Seo page={isPrivacy ? seoPages.privacy : seoPages.terms} />
       <Header />
       <article className="policy-content">
         <span className="eyebrow">Tomingle</span>
